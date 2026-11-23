@@ -18,11 +18,8 @@ class BackgroundProcessor {
     this.isRunning = true;
     console.log('Starting background processor...');
     
-    // Run order processing immediately on startup
-    await this.processOrders();
-    
-    // Note: Other background processes like portfolio snapshots and staking
-    // are handled by scheduled Edge Functions, not by this client-side processor
+    // Trading execution and risk checks run on the server schedule.
+    // Opening a browser must never start account-wide financial processing.
   }
 
   stop() {
@@ -321,10 +318,5 @@ class BackgroundProcessor {
 
 // Create a singleton instance
 const backgroundProcessor = new BackgroundProcessor();
-
-// Start the background processor
-backgroundProcessor.start().catch(error => {
-  console.error('Failed to start background processor:', error);
-});
 
 export default backgroundProcessor;

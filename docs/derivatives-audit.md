@@ -119,3 +119,64 @@ runs in the preceding 15 minutes. No audit fixtures remained in the database.
 These checks establish tested behavior, not an absolute zero-defect guarantee.
 Provider availability, market gaps, network delay and minute scheduling still
 bound update and execution timing.
+
+## Unexpected exits investigation — 23 November 2026
+
+The current source still imported `background/processor` on browser startup.
+That module called `process-trading-logic`, which invoked the older limit-order
+and TP/SL workers and `run_background_processes`. The latter still called the
+2025 `update_futures_positions` and `check_futures_liquidations` implementations.
+Those functions bypassed the 17 November valuation model: raw quote-currency
+P&L, no source-age guard on `market_data`, position deletion on liquidation,
+and a Cross liquidation branch that reset cash to zero. Older limit fills also
+used the retired debit-on-opening model. These functions serve both CFD and
+crypto Futures positions.
+
+Local PostgreSQL reproduction: a 1,000-unit USD/JPY Long opened at 150 with
+10x leverage has $100 margin. At 149.8, gross USD loss is about $1.34. The old
+worker instead stores -200 as USD P&L and deletes the position as liquidated.
+A stale divergent `market_data` quote can similarly delete an otherwise
+healthy crypto position even when the primary provider cache is current.
+This establishes a code defect; production incident attribution still needs
+the affected trades and deployed function definitions.
+
+The prepared `20261123120000_retire_legacy_derivative_processing.sql` migration
+replaces old workers with compatibility functions using the canonical engine
+or canonical mark-to-market helper. Legacy limit execution ignores supplied
+prices and uses current provider quotes. Background processing retains its
+Spot tasks. Browser roles lose permission to start these global workers; the
+existing service and database schedules retain access. The frontend no longer
+imports or automatically starts the browser processor.
+
+Validation: all 48 accounting and Edge-handler tests pass, including nine new
+regressions covering JPY conversion, Cross cash protection, stale CFD/crypto
+mirrors, worker grants, legacy limit retries, Spot processing, and valid
+stop-loss settlement. The production frontend build also passes.
+
+Release status: **database fix applied and recorded** on production project
+`vvomlpkrfehkgkxnglrn`, 23 November 2026. After project access was restored, the
+first live inspection found the compatibility definitions already present but
+the migration record absent. The idempotent migration was then reapplied and
+recorded in one transaction, without applying any unrelated pending migration.
+Hashes of positions, history, balances and orders verified that this deployment
+changed no financial rows. The frontend startup cleanup remains local; the
+database compatibility layer protects calls from the published frontend.
+
+Live system logs and matching history confirm a USD/JPY liquidation at
+12:32:17 Berlin time on 23 November: 2,000 units, entry 159.08560, exit 159.07065,
+margin $20, booked loss $20. The gross currency-converted loss at that exit was
+about $0.19 before costs; the old worker instead used the raw -29.90 JPY as USD.
+Other legacy liquidation records also require individual review. A bounded
+14-day incident extract is saved privately under ignored `supabase/.temp/`;
+it is not a complete lifetime ledger audit. No compensating balance entries,
+history changes or position reopenings were made.
+
+Hosted rollback-only rehearsal passed 8 market/side cases, 9 worker checks and
+16 ledger checks, using worker clones restricted to temporary fixture users.
+All fixtures rolled back. Post-deployment verification found 27 open positions,
+all with fresh primary quotes and finite net valuations. Stored prices matched
+all primary quotes; maximum net drift from elapsed financing was under $0.000004.
+The minute worker remained active, last succeeded at 15:40 Berlin time, and had
+no failed runs in the preceding 15 minutes. There were no negative settlement
+wallets and no remaining fixture accounts or markets. Historical closures with
+no recorded reason cannot all be attributed to this defect from history alone.

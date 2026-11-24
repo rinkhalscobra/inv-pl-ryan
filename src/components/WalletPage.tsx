@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -33,7 +33,7 @@ import { WalletBreakdown } from '../hooks/useWalletBreakdown';
 import { useBybitData } from '../contexts/BybitDataContext';
 import { useFiatCurrency } from '../hooks/useFiatCurrency';
 import ManualDepositRequest from './ManualDepositRequest';
-import { fundingStatusLabel, type DepositMethod } from '../lib/funding';
+import { formatTransactionAmount, fundingStatusLabel, fundingRequestKey, type DepositMethod } from '../lib/funding';
 
 interface WalletPageProps {
   usdtBalance: number;
@@ -96,6 +96,7 @@ const WalletPage: React.FC<WalletPageProps> = ({
 
   // Get user ID from Supabase auth
   const [userId, setUserId] = useState<string | null>(null);
+  const bankWithdrawalRequest = useRef<{ signature: string; id: string } | null>(null);
   
   useEffect(() => {
     const fetchUserId = async () => {
@@ -123,7 +124,9 @@ const WalletPage: React.FC<WalletPageProps> = ({
   }): Promise<string> => {
     try {
       if (kycStatus !== 'verified') throw new Error('Identity verification is required before withdrawing funds.');
-      const { data, error: rpcError } = await supabase.rpc('request_fiat_withdrawal', {
+      bankWithdrawalRequest.current = fundingRequestKey(bankWithdrawalRequest.current, { userId, currency: fiatCurrency, amount, bankDetails });
+      const { data, error: rpcError } = await supabase.rpc('request_fiat_withdrawal_once', {
+        p_request_id: bankWithdrawalRequest.current.id,
         p_currency: fiatCurrency,
         p_amount: amount,
         p_bank_name: bankDetails.bankName,
@@ -135,6 +138,7 @@ const WalletPage: React.FC<WalletPageProps> = ({
       if (rpcError) throw rpcError;
       const transactionId = typeof data === 'string' ? data : data?.transaction_id;
       if (!transactionId) throw new Error('The withdrawal request did not return a transaction reference.');
+      bankWithdrawalRequest.current = null;
       await walletBreakdownData.refreshBreakdown();
       setMessage({ type: 'success', text: 'Bank withdrawal submitted - pending approval.' });
       return transactionId;
@@ -191,16 +195,9 @@ const WalletPage: React.FC<WalletPageProps> = ({
   
   const formatCurrency = formatFiat;
 
-  const formatTransactionAmount = (transaction: { amount: number; currency?: string; description?: string }) => {
-    const transactionAmount = Number(transaction.amount);
-    const currency = transaction.currency?.toUpperCase() ||
-      (transaction.description?.startsWith('CRM BTC balance adjustment:') ||
-       transaction.description?.startsWith('BTC funds ') ? 'BTC' : '');
-    if (currency === 'EUR') return formatEur(transactionAmount);
-    if (currency === 'USD') return formatUsd(transactionAmount);
-    if (currency === 'BTC') return `${transactionAmount.toFixed(8)} BTC`;
-    return formatFiat(transactionAmount);
-  };
+  const formatWalletTransactionAmount = (transaction: { amount: number; currency?: string; description?: string }) => (
+    formatTransactionAmount(transaction, formatFiat)
+  );
 
   const getTransactionDescription = (transaction: { amount: number; description?: string }) => {
     const description = transaction.description || 'Account transaction';
@@ -561,7 +558,7 @@ const WalletPage: React.FC<WalletPageProps> = ({
                           ? 'text-red-400'
                           : 'text-white'
                       }`}>
-                        {showBalance ? `${isPositiveTransaction(transaction.type) ? '+' : ''}${formatTransactionAmount(transaction)}` : '••••••'}
+                        {showBalance ? `${isPositiveTransaction(transaction.type) ? '+' : ''}${formatWalletTransactionAmount(transaction)}` : '••••••'}
                       </div>
                       <div className="flex items-center gap-1">
                         {getStatusIcon(transaction.status)}
@@ -748,7 +745,7 @@ const WalletPage: React.FC<WalletPageProps> = ({
                         ? 'text-red-400'
                         : 'text-white'
                     }`}>
-                      {showBalance ? `${isPositiveTransaction(transaction.type) ? '+' : ''}${formatTransactionAmount(transaction)}` : '••••••'}
+                      {showBalance ? `${isPositiveTransaction(transaction.type) ? '+' : ''}${formatWalletTransactionAmount(transaction)}` : '••••••'}
                     </div>
                     <div className="flex items-center gap-1">
                       {getStatusIcon(transaction.status)}

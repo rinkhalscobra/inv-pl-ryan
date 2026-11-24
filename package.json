@@ -16,6 +16,7 @@
     "test:session": "node --test tests/authSession.test.mjs",
     "test:kyc": "node --test tests/kycStatus.test.mjs",
     "test:crm-statuses": "node --experimental-strip-types --test tests/crmModuleStatuses.test.mjs",
+    "test:funding-display": "node --experimental-strip-types --test tests/fundingDisplay.test.ts",
     "test:venice": "node --env-file=.env scripts/test-venice.mjs",
     "preview": "vite preview"
   },

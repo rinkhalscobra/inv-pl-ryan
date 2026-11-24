@@ -1,5 +1,6 @@
 import AppSelect from './AppSelect';
 import CRMFundingPanel from './CRMFundingPanel';
+import { fundingRequestKey } from '../lib/funding';
 import CRMOpenPositionForm from './CRMOpenPositionForm';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -401,6 +402,11 @@ const AdminCRMPage: React.FC<AdminCRMPageProps> = ({ isAdmin, clientManagement =
   const [showCurrentPassword, setShowCurrentPassword] = useState(false);
   const [kycDocumentUrls, setKycDocumentUrls] = useState<{ id?: string; selfie?: string }>({});
   const [balanceForm, setBalanceForm] = useState({ usdt: '0', usd: '0', btc: '0' });
+  const originalBalanceForm = useRef(balanceForm);
+  const [balanceRateError, setBalanceRateError] = useState(false);
+  const mutationInProgress = useRef(false);
+  const balanceRequest = useRef<{ signature: string; id: string } | null>(null);
+  const depositRequest = useRef<{ signature: string; id: string } | null>(null);
   const [robotForm, setRobotForm] = useState<Record<string, string | boolean>>({});
   const [assetForm, setAssetForm] = useState({ symbol: '', balance: '0' });
   const [manualProfit, setManualProfit] = useState('');
@@ -594,12 +600,13 @@ const AdminCRMPage: React.FC<AdminCRMPageProps> = ({ isAdmin, clientManagement =
     setKycReviewReason('');
     setMessage(current => current?.type === 'error' ? null : current);
     try {
-      const [{ data, error }, { data: taxData, error: taxError }, { data: onboardingData, error: onboardingError }, { data: roleData, error: roleError }, { data: wheelGrantData, error: wheelGrantError }] = await Promise.all([
+      const [{ data, error }, { data: taxData, error: taxError }, { data: onboardingData, error: onboardingError }, { data: roleData, error: roleError }, { data: wheelGrantData, error: wheelGrantError }, rateResult] = await Promise.all([
         supabase.rpc('admin_get_user_workspace', { p_target_user_id: userId }),
         supabase.rpc('admin_get_kyc_tax_id', { p_target_user_id: userId }),
         supabase.rpc('admin_get_client_onboarding', { p_target_user_id: userId }),
         supabase.rpc('admin_get_account_role', { p_target_user_id: userId }),
-        supabase.rpc('admin_get_user_wheel_grants', { p_target_user_id: userId })
+        supabase.rpc('admin_get_user_wheel_grants', { p_target_user_id: userId }),
+        supabase.rpc('get_current_eur_usd_rate')
       ]);
       if (requestId !== workspaceRequestId.current || currentWorkspaceUserId.current !== userId) return;
       if (error || !data) {
@@ -656,7 +663,12 @@ const AdminCRMPage: React.FC<AdminCRMPageProps> = ({ isAdmin, clientManagement =
         min_leverage_futures: asText(profile.min_leverage_futures),
         max_leverage_futures: asText(profile.max_leverage_futures)
       });
-      setBalanceForm({ usdt: convertUsdToEurRef.current(asNumber(balance.usdt_balance)).toFixed(2), usd: asNumber(balance.usd_balance).toFixed(2), btc: asText(balance.btc_balance || 0) });
+      const serverRate = rateResult.error ? 0 : Number(rateResult.data);
+      const validRate = Number.isFinite(serverRate) && serverRate > 0;
+      setBalanceRateError(!validRate);
+      const nextBalances = { usdt: validRate ? (asNumber(balance.usdt_balance) / serverRate).toFixed(2) : '', usd: asNumber(balance.usd_balance).toFixed(2), btc: asText(balance.btc_balance || 0) };
+      originalBalanceForm.current = nextBalances;
+      setBalanceForm(nextBalances);
       setRobotForm({
         is_active: Boolean(robot.is_active),
         strategy: asText(robot.strategy || 'triangular'),
@@ -757,6 +769,8 @@ const AdminCRMPage: React.FC<AdminCRMPageProps> = ({ isAdmin, clientManagement =
   };
 
   const runMutation = async (key: string, action: () => Promise<{ error: { message: string } | null }>, successText: string) => {
+    if (mutationInProgress.current) return;
+    mutationInProgress.current = true;
     setSaving(key);
     setMessage(null);
     try {
@@ -767,6 +781,7 @@ const AdminCRMPage: React.FC<AdminCRMPageProps> = ({ isAdmin, clientManagement =
     } catch (error) {
       showError(error);
     } finally {
+      mutationInProgress.current = false;
       setSaving(null);
     }
   };
@@ -826,13 +841,18 @@ const AdminCRMPage: React.FC<AdminCRMPageProps> = ({ isAdmin, clientManagement =
   }, 'KYC status updated');
 
   const saveBalances = () => runMutation('balances', async () => {
-    const { error } = await supabase.rpc('admin_set_user_balances', {
+    if (Object.entries(balanceForm).some(([key, value]) => value.trim() === '' && value !== originalBalanceForm.current[key as keyof typeof balanceForm])) throw new Error('Enter a balance for each edited wallet');
+    const parameters = {
       p_target_user_id: selectedUserId,
-      p_usdt_balance: convertEurToUsd(Number(balanceForm.usdt)),
-      p_usd_balance: Number(balanceForm.usd),
-      p_btc_balance: Number(balanceForm.btc),
+      p_eur_balance: balanceForm.usdt === originalBalanceForm.current.usdt ? null : Number(balanceForm.usdt),
+      p_usd_balance: balanceForm.usd === originalBalanceForm.current.usd ? null : Number(balanceForm.usd),
+      p_btc_balance: balanceForm.btc === originalBalanceForm.current.btc ? null : Number(balanceForm.btc),
       p_reason: reason
-    });
+    };
+    if (Object.values(balanceForm).some(value => value !== '' && !Number.isFinite(Number(value)))) throw new Error('Enter valid wallet amounts');
+    balanceRequest.current = fundingRequestKey(balanceRequest.current, parameters);
+    const { error } = await supabase.rpc('admin_set_user_fiat_balances', { ...parameters, p_request_id: balanceRequest.current.id });
+    if (!error) balanceRequest.current = null;
     return { error };
   }, 'Wallet balances updated');
 
@@ -874,14 +894,20 @@ const AdminCRMPage: React.FC<AdminCRMPageProps> = ({ isAdmin, clientManagement =
   }, 'Robot profit credited');
 
   const addDeposit = () => runMutation('deposit', async () => {
-    const { error } = await supabase.rpc('admin_add_user_deposit', {
+    const parameters = {
       p_target_user_id: selectedUserId,
       p_amount: Number(depositForm.amount),
       p_currency: depositForm.currency,
       p_reference: depositForm.reference.trim() || null,
       p_reason: reason.trim()
-    });
-    if (!error) setDepositForm(current => ({ ...current, amount: '', reference: '' }));
+    };
+    if (!Number.isFinite(parameters.p_amount) || parameters.p_amount <= 0) throw new Error('Enter a positive deposit amount');
+    depositRequest.current = fundingRequestKey(depositRequest.current, parameters);
+    const { error } = await supabase.rpc('admin_add_user_deposit_once', { ...parameters, p_request_id: depositRequest.current.id });
+    if (!error) {
+      depositRequest.current = null;
+      setDepositForm(current => ({ ...current, amount: '', reference: '' }));
+    }
     return { error };
   }, `${depositForm.currency} deposit added`);
 
@@ -1476,8 +1502,9 @@ const AdminCRMPage: React.FC<AdminCRMPageProps> = ({ isAdmin, clientManagement =
                   <div className="space-y-5">
                     <section className={`${panelClass} p-5`}>
                       <h3 className="mb-4 font-semibold text-white">Primary balances</h3>
+                      {balanceRateError && <p className="mb-3 text-sm text-amber-300">EUR rate unavailable. Refresh the client to edit EUR. USD and BTC remain available.</p>}
                       <div className="grid gap-4 md:grid-cols-3">
-                        <label className="text-xs text-slate-400">EUR balance<input type="number" min="0" step="0.01" value={balanceForm.usdt} onChange={event => setBalanceForm(current => ({ ...current, usdt: event.target.value }))} className={`${fieldClass} mt-1.5`} /></label>
+                        <label className="text-xs text-slate-400">EUR balance<input type="number" min="0" step="0.01" disabled={balanceRateError} value={balanceForm.usdt} onChange={event => setBalanceForm(current => ({ ...current, usdt: event.target.value }))} className={`${fieldClass} mt-1.5`} /></label>
                         <label className="text-xs text-slate-400">USD balance<input type="number" min="0" step="0.01" value={balanceForm.usd} onChange={event => setBalanceForm(current => ({ ...current, usd: event.target.value }))} className={`${fieldClass} mt-1.5`} /></label>
                         <label className="text-xs text-slate-400">BTC balance<input type="number" min="0" step="0.00000001" value={balanceForm.btc} onChange={event => setBalanceForm(current => ({ ...current, btc: event.target.value }))} className={`${fieldClass} mt-1.5`} /></label>
                       </div>

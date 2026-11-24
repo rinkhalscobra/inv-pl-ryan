@@ -25,7 +25,7 @@ interface WalletSources {
   usdBalance: number;
   btcBalance: number;
   assets: Array<{ asset_symbol: string; balance: number }>;
-  positions: Array<{ margin: number; unrealized_pnl: number }>;
+  positions: Array<{ margin: number; unrealized_pnl: number; margin_type: string }>;
   orders: Array<{ reserved_margin: number }>;
   robotAllocatedBalance: number;
   stakes: Array<{ asset_symbol: string; staked_amount: number }>;
@@ -95,6 +95,7 @@ export const useWalletBreakdown = (
         positions: (Array.isArray(positionsResult.data) ? positionsResult.data : []).map((position: Record<string, unknown>) => ({
           margin: asNumber(position.margin),
           unrealized_pnl: asNumber(position.unrealized_pnl),
+          margin_type: String(position.margin_type || 'isolated'),
         })),
         orders: (ordersResult.data || []).map(order => ({ reserved_margin: asNumber(order.reserved_margin) })),
         robotAllocatedBalance: asNumber(robotResult.data?.allocated_balance),
@@ -168,7 +169,7 @@ export const useWalletBreakdown = (
       liquidBalance += asset.balance * price;
     }
 
-    const positions = positionsOverride ?? sources.positions;
+    const positions: readonly ValuedPosition[] = positionsOverride ?? sources.positions;
     const futuresUsedMargin = positions.reduce((sum, position) => sum + Number(position.margin || 0), 0);
     const orders: readonly { reservedMargin?: number; reserved_margin?: number }[] = ordersOverride ?? sources.orders;
     const futuresOrdersReserved = orders.reduce((sum, order) => sum + Number(order.reservedMargin ?? order.reserved_margin ?? 0), 0);
@@ -189,7 +190,10 @@ export const useWalletBreakdown = (
 
     const totalBalance = liquidBalance + sources.robotAllocatedBalance + stakedAmount;
     const availableBalance = Math.max(0, liquidBalance + unrealizedPnl - usedMargin);
-    const fiatAvailableBalance = Math.max(0, usdtBalance - usedMargin);
+    const crossPnl = positions.reduce((sum, position) => sum + (
+      (position.marginType ?? position.margin_type) === 'cross' ? positionNetPnl(position) : 0
+    ), 0);
+    const fiatAvailableBalance = Math.max(0, usdtBalance - usedMargin - Math.max(0, -crossPnl));
 
     return {
       totalBalance,

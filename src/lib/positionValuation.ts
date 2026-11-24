@@ -1,6 +1,8 @@
 /** Monetary position values come from the server's settlement calculation. */
 export interface ValuedPosition {
   margin?: number;
+  marginType?: string;
+  margin_type?: string;
   unrealizedPnl?: number;
   unrealized_pnl?: number;
 }

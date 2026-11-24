@@ -57,7 +57,7 @@ async function withdrawal(asset = 'USDT', owner = client) {
 
 before(async () => {
   await db.exec(`
-    CREATE ROLE anon; CREATE ROLE authenticated;
+    CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
     CREATE SCHEMA auth; CREATE SCHEMA crm_private;
     CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$
       SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
@@ -72,7 +72,12 @@ before(async () => {
     INSERT INTO crm_private.admin_ip_allowlist VALUES ('192.0.2.1','company','${company}');
     INSERT INTO public.users(id,company_id,is_admin) VALUES ('${admin}','${company}',true),('${client}','${company}',false),('${otherClient}','${otherCompany}',false);
     CREATE TABLE public.client_bank_details(user_id uuid,bank_name text,account_number text,routing_number text,swift_code text,beneficiary_name text,iban text,currency text);
-    CREATE TABLE public.futures_positions(user_id uuid,margin numeric,is_open boolean);
+    CREATE TABLE public.futures_positions(user_id uuid,margin numeric,is_open boolean,margin_type text DEFAULT 'isolated',unrealized_pnl numeric DEFAULT 0);
+    CREATE TABLE public.market_data(symbol text,price numeric,timestamp timestamptz);
+    CREATE TABLE public.cfd_market_quotes(symbol text,price numeric,timestamp timestamptz);
+    INSERT INTO public.market_data VALUES('EUR/USD',1.1,now());
+    INSERT INTO public.cfd_market_quotes VALUES('EUR/USD',1.1,now());
+    CREATE TABLE public.crm_staff_roles(user_id uuid,role text);
     CREATE TABLE public.futures_orders(user_id uuid,reserved_margin numeric,status text);
     CREATE TABLE public.balances(user_id uuid PRIMARY KEY,usdt_balance numeric NOT NULL DEFAULT 1000 CHECK(usdt_balance>=0),
       usd_balance numeric NOT NULL DEFAULT 1000 CHECK(usd_balance>=0),btc_balance numeric NOT NULL DEFAULT 1000 CHECK(btc_balance>=0),updated_at timestamptz);
@@ -99,8 +104,15 @@ before(async () => {
   }
   await db.exec(await migration('20261028160000_edit_crm_module_statuses'));
   await db.exec(await migration('20261116120000_manual_funding_requests'));
+  await db.exec(`CREATE FUNCTION crm_private.require_client_management(p_user uuid) RETURNS void LANGUAGE plpgsql AS $$
+    BEGIN PERFORM public.require_admin(); PERFORM crm_private.assert_actor_user_access(p_user); END $$;`);
+  await db.exec(sqlFunction(await migration('20261020130000_hide_internal_crm_transaction_descriptions'), 'public.admin_set_user_balances'));
+  await db.exec(sqlFunction(await migration('20261020140000_hide_remaining_internal_transaction_descriptions'), 'public.admin_add_user_deposit'));
   await db.exec(`CREATE TRIGGER apply_wallet_transaction_balance_trigger BEFORE INSERT OR UPDATE OR DELETE ON public.transactions
     FOR EACH ROW EXECUTE FUNCTION public.apply_wallet_transaction_balance()`);
+  await db.exec('BEGIN');
+  await db.exec(await migration('20261124230000_correct_fiat_funding_and_remove_bank_fees'));
+  await db.exec('COMMIT');
   await db.exec(`ALTER TABLE public.transactions ENABLE ROW LEVEL SECURITY;
     CREATE POLICY "Users can view own transactions" ON public.transactions FOR SELECT TO authenticated USING(auth.uid()=user_id);
     GRANT USAGE ON SCHEMA public,auth TO authenticated;
@@ -461,4 +473,131 @@ test('funding inputs reject non-finite values, unsupported methods, invalid prec
   await login();
   await rejects(() => saveInstructions('btc', { wallet_address: 123 }), /must contain text/);
   await rejects(() => saveInstructions('btc', { instructions: 'x'.repeat(4001) }), /must contain text/);
+});
+
+async function withdrawOnce(currency = 'EUR', id = randomUUID(), amount = 100) {
+  return (await db.query("SELECT public.request_fiat_withdrawal_once($1,$2,'Bank','12345678','DE891234','Client',$3) AS result", [currency, amount, id])).rows[0].result;
+}
+async function depositOnce(amount = 200, currency = 'EUR', id = randomUUID()) {
+  return (await db.query("SELECT public.admin_add_user_deposit_once($1,$2,$3,'Payment 123','Verified receipt',$4) AS result", [client, amount, currency, id])).rows[0].result;
+}
+async function setFiat(eur, usd, btc, id = randomUUID()) {
+  return (await db.query("SELECT public.admin_set_user_fiat_balances($1,$2,$3,$4,'Balance correction',$5) AS result", [client, eur, usd, btc, id])).rows[0].result;
+}
+
+test('primary EUR/USD wins over an old mirror; invalid primary quotes fail closed', async () => {
+  await db.exec("UPDATE public.market_data SET price=1.5,timestamp=now()-interval '70 hours'");
+  assert.equal(Number((await db.query('SELECT public.get_current_eur_usd_rate() rate')).rows[0].rate), 1.1);
+  for (const value of ['NaN', 'Infinity', '-Infinity', '-1', '0']) {
+    await db.query('UPDATE public.cfd_market_quotes SET price=$1', [value]);
+    await rejects(() => db.query('SELECT public.get_current_eur_usd_rate()'), /rate is unavailable/);
+  }
+  for (const interval of ['2 days', '-73 hours']) {
+    await db.query('UPDATE public.cfd_market_quotes SET price=1.1,timestamp=now()+$1::interval', [interval]);
+    await rejects(() => db.query('SELECT public.get_current_eur_usd_rate()'), /rate is unavailable/);
+  }
+  await db.exec('DELETE FROM public.cfd_market_quotes');
+  assert.equal(Number((await db.query('SELECT public.get_current_eur_usd_rate() rate')).rows[0].rate), 1.5);
+});
+
+test('EUR and USD withdrawal retries reserve once, charge no fee, and refund the original ledger amount', async () => {
+  for (const currency of ['EUR', 'USD']) {
+    await db.exec('SAVEPOINT fiat'); await login(client);
+    const id = randomUUID(); const result = await withdrawOnce(currency, id);
+    assert.deepEqual(await withdrawOnce(currency, id), result);
+    assert.equal(result.fee, 0); assert.equal(result.estimated_payout, 100);
+    const row = (await db.query('SELECT * FROM public.transactions WHERE id=$1', [result.transaction_id])).rows[0];
+    assert.equal(row.withdrawal_details.fee, 0); assert.equal(row.withdrawal_details.iban, 'DE891234');
+    assert.equal(await wallet(currency === 'EUR' ? 'USDT' : 'USD'), currency === 'EUR' ? 890 : 900);
+    await rejects(() => withdrawOnce(currency, id, 101), /different funding operation/);
+    await db.exec('UPDATE public.cfd_market_quotes SET price=1.4');
+    await login(); await reviewFunding(result.transaction_id, 'reject'); await reviewFunding(result.transaction_id, 'reject');
+    assert.equal(await wallet(currency === 'EUR' ? 'USDT' : 'USD'), 1000);
+    await db.exec('ROLLBACK TO SAVEPOINT fiat; RELEASE SAVEPOINT fiat');
+  }
+});
+
+test('legacy bank withdrawal also charges zero fee', async () => {
+  await login(client);
+  const result = (await db.query("SELECT public.request_bank_withdrawal(100,'Bank','123','DE891234','Client') result")).rows[0].result;
+  assert.equal(result.fee, 0); assert.equal(result.estimated_payout, 100); assert.equal(await wallet(), 890);
+});
+
+test('CRM deposits credit native EUR or USD once and reject reused keys or fractional cents', async () => {
+  const id = randomUUID(); const first = await depositOnce(200, 'EUR', id);
+  assert.deepEqual(await depositOnce(200, 'EUR', id), first); assert.equal(await wallet(), 1220);
+  assert.equal(Number(first.transaction.amount), 200); assert.equal(first.transaction.currency, 'EUR');
+  await rejects(() => depositOnce(201, 'EUR', id), /different funding operation/);
+  await depositOnce(200, 'USD'); assert.equal(await wallet('USD'), 1200); assert.equal(await wallet(), 1220);
+  for (const amount of [0.001, NaN, Infinity, -Infinity, 0, -1]) {
+    await rejects(() => depositOnce(amount), /positive deposit amount/);
+    await rejects(() => db.query("SELECT public.admin_add_user_deposit($1,$2,'EUR',NULL,'Invalid amount')", [client, amount]), /deposit amount greater than zero/);
+  }
+});
+
+test('CRM EUR edits use server FX once; unchanged wallets survive other edits and unavailable FX', async () => {
+  const id = randomUUID(); await setFiat(200, null, null, id);
+  assert.equal(await wallet(), 220); assert.equal(await wallet('USD'), 1000);
+  await db.exec('UPDATE public.cfd_market_quotes SET price=1.2');
+  await setFiat(200, null, null, id); assert.equal(await wallet(), 220);
+  await db.exec("UPDATE public.cfd_market_quotes SET timestamp=now()-interval '4 days'");
+  await setFiat(null, 300, null); assert.equal(await wallet(), 220); assert.equal(await wallet('USD'), 300); assert.equal(await wallet('BTC'), 1000);
+  await rejects(() => setFiat(300, null, null), /rate is unavailable/);
+  for (const invalid of [NaN, Infinity, -1, 0.001]) await rejects(() => setFiat(invalid, null, null), /valid nonnegative/);
+});
+
+test('Cross losses constrain withdrawals; isolated losses do not consume other cash', async () => {
+  await db.query("INSERT INTO public.futures_positions VALUES($1,100,true,'cross',-800)", [client]);
+  await login(client); await rejects(() => withdrawOnce(), /Insufficient withdrawable EUR/);
+  await db.exec("UPDATE public.futures_positions SET margin_type='isolated'");
+  await withdrawOnce(); assert.equal(await wallet(), 890);
+});
+
+test('CRM reopening cannot consume cash newly reserved for trading', async () => {
+  await login(client); const row = await withdrawOnce();
+  await login(); await reviewFunding(row.transaction_id, 'reject');
+  await db.query("INSERT INTO public.futures_positions VALUES($1,950,true,'isolated',0)", [client]);
+  await rejects(() => edit(row.transaction_id, { status: 'pending' }), /cannot consume reserved trading funds/);
+  assert.equal(await wallet(), 1000);
+  assert.equal((await db.query('SELECT status FROM public.transactions WHERE id=$1', [row.transaction_id])).rows[0].status, 'failed');
+});
+
+test('new funding RPCs retain actor, client and private receipt permissions', async () => {
+  const id = randomUUID(); await depositOnce(200, 'EUR', id);
+  await login(client); await rejects(() => depositOnce(), /Administrator access required/); await rejects(() => setFiat(200, null, null), /Administrator access required/);
+  const withdrawalId = randomUUID(); await withdrawOnce('USD', withdrawalId);
+  await login(otherClient); await rejects(() => withdrawOnce('USD', withdrawalId), /different funding operation/);
+  await login(''); await rejects(() => withdrawOnce(), /Authentication required/);
+  for (const signature of ['request_fiat_withdrawal_once(text,numeric,text,text,text,text,uuid)', 'admin_add_user_deposit_once(uuid,numeric,text,text,text,uuid)', 'admin_set_user_fiat_balances(uuid,numeric,numeric,numeric,text,uuid)']) {
+    assert.equal((await db.query("SELECT has_function_privilege('anon',$1,'EXECUTE') allowed", ['public.'+signature])).rows[0].allowed, false);
+  }
+  await login(client); await db.exec('SET LOCAL ROLE authenticated');
+  await rejects(() => db.query('SELECT * FROM crm_private.funding_operation_requests'), /permission denied/);
+  assert.equal(Number((await db.query('SELECT public.get_current_eur_usd_rate() rate')).rows[0].rate), 1.1);
+  await db.exec('RESET ROLE');
+});
+
+test('fee migration updates only pending bank payouts with an audit and no wallet or reservation changes', async () => {
+  await login(client); const pending = await withdrawOnce('EUR'); const completed = await withdrawOnce('USD');
+  await login(); await reviewFunding(completed.transaction_id);
+  await db.exec('ALTER TABLE public.transactions DISABLE TRIGGER apply_wallet_transaction_balance_trigger');
+  await db.query("UPDATE public.transactions SET withdrawal_details=withdrawal_details || '{\"fee\":0.5,\"estimated_payout\":99.5}'::jsonb WHERE id IN($1,$2)", [pending.transaction_id,completed.transaction_id]);
+  await db.exec('ALTER TABLE public.transactions ENABLE TRIGGER apply_wallet_transaction_balance_trigger');
+  const before = (await db.query('SELECT user_id,usdt_balance,usd_balance,btc_balance FROM public.balances ORDER BY user_id')).rows;
+  await db.exec(await migration('20261124230000_correct_fiat_funding_and_remove_bank_fees'));
+  assert.deepEqual((await db.query('SELECT user_id,usdt_balance,usd_balance,btc_balance FROM public.balances ORDER BY user_id')).rows, before);
+  const rows = (await db.query('SELECT id,withdrawal_details,balance_effect FROM public.transactions WHERE id IN($1,$2)', [pending.transaction_id,completed.transaction_id])).rows;
+  assert.equal(rows.find(row=>row.id===pending.transaction_id).withdrawal_details.fee,0);
+  assert.equal(rows.find(row=>row.id===completed.transaction_id).withdrawal_details.fee,0.5);
+  assert.equal((await db.query('SELECT count(*)::int n FROM crm_private.funding_fee_adjustments')).rows[0].n,1);
+  await db.exec(await migration('20261124230000_correct_fiat_funding_and_remove_bank_fees'));
+  assert.equal((await db.query('SELECT count(*)::int n FROM crm_private.funding_fee_adjustments')).rows[0].n,1);
+  await rejects(()=>edit(pending.transaction_id,{withdrawal_details:{fee:10}}),/financial|managed|read.only|editable/i);
+});
+
+test('deleting a credited EUR deposit cannot consume cash reserved by an open position', async () => {
+  const result=await depositOnce(100); const id=result.transaction.id;
+  await db.query("INSERT INTO public.futures_positions VALUES($1,1050,true,'isolated',0)",[client]);
+  await rejects(()=>db.query('DELETE FROM public.transactions WHERE id=$1',[id]),/already been used/);
+  assert.equal(await wallet(),1110);
 });

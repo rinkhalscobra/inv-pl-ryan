@@ -38,6 +38,7 @@ import GiveawayWinnerPopup from '../components/GiveawayWinnerPopup';
 import GiveawayComingSoonPopup from '../components/GiveawayComingSoonPopup';
 import { useFiatCurrency } from '../hooks/useFiatCurrency';
 import { positionNetPnl, sumPositionPnl } from '../lib/positionValuation';
+import { formatTransactionAmount } from '../lib/funding';
 
 // Register ChartJS components
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Legend, Filler);
@@ -835,7 +836,7 @@ const HomePage: React.FC<HomePageProps> = ({
                           </div>
                         </div>
                         <div className={`text-left font-bold sm:text-right ${transaction.amount > 0 ? 'text-purple-400' : 'text-red-400'}`}>
-                          {transaction.amount > 0 ? '+' : ''}{formatFiat(transaction.amount)}
+                          {transaction.amount > 0 ? '+' : ''}{formatTransactionAmount(transaction, formatFiat)}
                         </div>
                       </div>
                     ))
@@ -937,7 +938,7 @@ const HomePage: React.FC<HomePageProps> = ({
                       </div>
                     </div>
                     <div className={`text-left font-bold sm:text-right ${transaction.amount > 0 ? 'text-purple-400' : 'text-red-400'}`}>
-                      {transaction.amount > 0 ? '+' : ''}{formatFiat(transaction.amount)}
+                      {transaction.amount > 0 ? '+' : ''}{formatTransactionAmount(transaction, formatFiat)}
                     </div>
                   </div>
                 ))

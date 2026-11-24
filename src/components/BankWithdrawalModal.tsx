@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { maximumFiatWithdrawal } from '../lib/funding';
 import { X, CreditCard, ArrowUpRight, AlertTriangle, CheckCircle, Clock, Copy, ExternalLink, Building, User, Landmark } from 'lucide-react';
 
 interface BankWithdrawalModalProps {
@@ -30,6 +31,7 @@ const BankWithdrawalModal: React.FC<BankWithdrawalModalProps> = ({
   const [iban, setIban] = useState('');
   const [beneficiaryName, setBeneficiaryName] = useState('');
   const [loading, setLoading] = useState(false);
+  const submitting = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [step, setStep] = useState<'form' | 'confirmation' | 'success'>('form');
@@ -50,12 +52,7 @@ const BankWithdrawalModal: React.FC<BankWithdrawalModalProps> = ({
     }
   }, [isOpen]);
 
-  // Calculate withdrawal fee (0.5% for bank withdrawals)
-  const calculateFee = () => {
-    const parsedAmount = parseFloat(amount);
-    if (isNaN(parsedAmount)) return 0;
-    return parsedAmount * 0.005;
-  };
+  const calculateFee = () => 0;
 
   // Calculate amount to receive after fee
   const calculateAmountToReceive = () => {
@@ -68,7 +65,7 @@ const BankWithdrawalModal: React.FC<BankWithdrawalModalProps> = ({
 
   // Handle max button click
   const handleMaxClick = () => {
-    setAmount(availableBalance.toFixed(2));
+    setAmount(maximumFiatWithdrawal(availableBalance).toFixed(2));
   };
 
   // Handle form submission
@@ -77,7 +74,7 @@ const BankWithdrawalModal: React.FC<BankWithdrawalModalProps> = ({
     
     // Validate input
     const parsedAmount = parseFloat(amount);
-    if (isNaN(parsedAmount) || parsedAmount < 100) {
+    if (!Number.isFinite(parsedAmount) || parsedAmount < 100 || parsedAmount > 1000000) {
       setError(`Minimum bank withdrawal is ${formatAmount(100)}`);
       return;
     }
@@ -87,7 +84,7 @@ const BankWithdrawalModal: React.FC<BankWithdrawalModalProps> = ({
       return;
     }
     
-    if (!bankName || !accountNumber || !iban || !beneficiaryName) {
+    if (!bankName.trim() || (currency === 'USD' && !accountNumber.trim()) || !iban.trim() || !beneficiaryName.trim()) {
       setError('Please fill in all bank details');
       return;
     }
@@ -99,14 +96,16 @@ const BankWithdrawalModal: React.FC<BankWithdrawalModalProps> = ({
 
   // Handle withdrawal confirmation
   const handleConfirmWithdrawal = async () => {
+    if (submitting.current) return;
+    submitting.current = true;
     setLoading(true);
     setError(null);
     
     try {
       const newTransactionId = await onWithdraw(parseFloat(amount), {
         bankName,
-        accountNumber,
-        iban: iban.replace(/\s+/g, ''),
+        accountNumber: accountNumber.trim() || iban.replace(/\s+/g, ''),
+        iban: iban.trim(),
         beneficiaryName
       });
       
@@ -117,6 +116,7 @@ const BankWithdrawalModal: React.FC<BankWithdrawalModalProps> = ({
       setError(err instanceof Error ? err.message : 'An error occurred during withdrawal');
       setStep('form');
     } finally {
+      submitting.current = false;
       setLoading(false);
     }
   };
@@ -242,7 +242,7 @@ const BankWithdrawalModal: React.FC<BankWithdrawalModalProps> = ({
             </div>
 
             <div>
-              <label htmlFor="withdrawal-iban" className="block text-xs sm:text-sm text-slate-400 mb-1 sm:mb-2">IBAN</label>
+              <label htmlFor="withdrawal-iban" className="block text-xs sm:text-sm text-slate-400 mb-1 sm:mb-2">{currency === 'EUR' ? 'IBAN' : 'IBAN, routing number or SWIFT/BIC'}</label>
               <div className="relative">
                 <Landmark size={18} className="absolute left-3 top-1/2 transform -translate-y-1/2 text-slate-400" />
                 <input
@@ -250,7 +250,7 @@ const BankWithdrawalModal: React.FC<BankWithdrawalModalProps> = ({
                   id="withdrawal-iban"
                   value={iban}
                   onChange={(e) => setIban(e.target.value.toUpperCase())}
-                  placeholder="Enter IBAN"
+                  placeholder={currency === 'EUR' ? 'Enter IBAN' : 'Enter IBAN, routing number or SWIFT/BIC'}
                   aria-describedby="withdrawal-iban-help"
                   autoCapitalize="characters"
                   spellCheck={false}
@@ -258,7 +258,7 @@ const BankWithdrawalModal: React.FC<BankWithdrawalModalProps> = ({
                 />
               </div>
               <p id="withdrawal-iban-help" className="text-xs text-slate-500 mt-1 ml-1">
-                International Bank Account Number. Find it in your bank account details.
+                {currency === 'EUR' ? 'Find your IBAN in your bank account details. The separate account number is optional.' : 'Enter the receiving bank routing number, SWIFT/BIC or IBAN.'}
               </p>
             </div>
 
@@ -278,7 +278,7 @@ const BankWithdrawalModal: React.FC<BankWithdrawalModalProps> = ({
 
             <div className="bg-slate-900/30 rounded-xl p-3 sm:p-4 border border-slate-700/30">
               <div className="flex justify-between items-center mb-1 sm:mb-2">
-                <span className="text-xs sm:text-sm text-slate-400">Withdrawal Fee (0.5%)</span>
+                <span className="text-xs sm:text-sm text-slate-400">Withdrawal fee</span>
                 <span className="text-xs sm:text-sm text-white">
                   {formatAmount(calculateFee())}
                 </span>
@@ -332,10 +332,10 @@ const BankWithdrawalModal: React.FC<BankWithdrawalModalProps> = ({
                 </div>
                 <div className="flex justify-between text-xs sm:text-sm">
                   <span className="text-slate-400 mr-2">Account Number</span>
-                  <span className="text-white text-right">••••{accountNumber.slice(-4)}</span>
+                  <span className="text-white text-right">••••{(accountNumber.trim() || iban.replace(/\s+/g, '')).slice(-4)}</span>
                 </div>
                 <div className="flex justify-between text-xs sm:text-sm">
-                  <span className="text-slate-400 mr-2">IBAN</span>
+                  <span className="text-slate-400 mr-2">{currency === 'EUR' ? 'IBAN' : 'Bank code'}</span>
                   <span className="text-white text-right break-all">{iban}</span>
                 </div>
                 <div className="flex justify-between text-xs sm:text-sm">
@@ -343,7 +343,7 @@ const BankWithdrawalModal: React.FC<BankWithdrawalModalProps> = ({
                   <span className="text-white text-right">{beneficiaryName}</span>
                 </div>
                 <div className="flex justify-between text-xs sm:text-sm">
-                  <span className="text-slate-400 mr-2">Fee (0.5%)</span>
+                  <span className="text-slate-400 mr-2">Fee</span>
                   <span className="text-white text-right">{formatAmount(calculateFee())}</span>
                 </div>
                 <div className="flex justify-between text-xs sm:text-sm">

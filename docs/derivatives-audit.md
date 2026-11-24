@@ -180,3 +180,54 @@ The minute worker remained active, last succeeded at 15:40 Berlin time, and had
 no failed runs in the preceding 15 minutes. There were no negative settlement
 wallets and no remaining fixture accounts or markets. Historical closures with
 no recorded reason cannot all be attributed to this defect from history alone.
+
+## Full isolated-margin liquidation policy — 24 November 2026
+
+The user superseded the 17 November new-positions-only maintenance policy and
+requested the full isolated loss allowance for **existing and future positions**.
+Isolated positions now liquidate when uncapped net P&L, including opening and
+closing spread and financing, exhausts the smaller of reserved position margin
+and remaining settlement cash. A 100x position no longer liquidates at roughly
+50% margin loss because of the former 0.5% notional maintenance buffer.
+
+Migration `20261124140000_use_full_isolated_margin_before_liquidation.sql`
+updates the canonical valuation, actual worker predicate, preliminary estimate,
+market-opening affordability and limit-fill affordability together. New rows
+default to model 1, all open isolated rows use model 1, and the historical model
+marker cannot reactivate early maintenance liquidation. Cross collateral and
+maintenance, TP/SL, quote freshness and settlement loss caps retain their rules.
+The Futures pre-trade estimate uses the corresponding full-margin formula;
+open-position estimates continue to come from the server including actual costs.
+
+Applied and recorded on production project `vvomlpkrfehkgkxnglrn` at **13:55:54
+Berlin time**. All 27 open positions were isolated; 23 markers changed. In the
+deployment transaction, hashes verified that position financial fields,
+balances, history and pending orders were unchanged. Previously closed trades
+were not reopened or adjusted.
+
+Validation: 68 accounting/Edge/compatibility-worker tests and 12 CRM tests pass,
+including both sides of crypto, USD and JPY forex, cross-currency forex, gold and
+stocks. Coverage includes partial versus full margin loss, exact net-loss and
+financing boundaries, reduced wallets, pending fills, old worker entry points,
+stale quotes, retries and migration reapplication. Targeted lint and the
+production frontend build pass. Hosted rehearsal and post-deployment checks use
+fixture-scoped worker clones and roll back all test data; eight market/side
+valuation cases, eleven worker checks and fourteen ledger checks passed.
+
+The live verification at 13:56:31 Berlin found all 27 open positions valued
+with fresh quotes and matching stored prices, no negative settlement wallets,
+no remaining fixtures, and no failed minute-worker runs in the prior 15 minutes.
+The worker succeeded at 13:56:00, after the policy deployment. At 100x, roughly
+a 1% adverse price move can still consume full isolated margin; costs can make
+the boundary earlier. Full-margin liquidation does not disable risk exits or
+guarantee executions exactly at the displayed estimate.
+
+The matching frontend was published to `www.atlasmarketstrade.com` and
+`atlasmarketstrade.com`, Vercel production deployment
+`dpl_H5x3rZSS22ZdtuWv9c7MkUxnRzYb`. At 14:00:05 Berlin, the live landing page
+and application bundle returned HTTP 200; the served bundle's SHA-256 matched
+the locally tested production build. The 14:00:06 database verification again
+found 27 fresh, finite valuations and no worker failures; the last successful
+worker run was at 14:00:01. Private deployment results, previous function
+definitions, rollback-only hosted checks, and the requested 23–24 November
+client log export are retained under ignored `supabase/.temp/`.

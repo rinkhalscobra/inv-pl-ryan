@@ -127,11 +127,13 @@ test('limit orders reserve once, fill at an improved quote, and release their pe
   await processEngine(); assert.equal((await values()).length,1);
 });
 
-test('isolated maintenance liquidation runs on the server before collateral is exhausted', async () => {
+test('isolated liquidation waits for full net collateral loss instead of maintenance', async () => {
   const result=await open(); await quote('BTCUSDT',45300);
+  assert.equal((await processEngine()).closed,0);
+  await quote('BTCUSDT',44000);
   const processed=await processEngine(); assert.equal(processed.closed,1);
   const history=(await db.query('SELECT pnl FROM public.futures_position_history WHERE id=$1',[result.id])).rows[0];
-  assert.ok(Number(history.pnl)>-50 && Number(history.pnl)<-47);
+  approx(history.pnl,-50);
   assert.equal((await values()).length,0);
 });
 
@@ -223,16 +225,17 @@ test('percentage sizing never rounds above the client available margin for crypt
   }
 });
 
-test('legacy isolated positions keep their original liquidation threshold while new trades use maintenance', async () => {
+test('a historical maintenance marker cannot reintroduce early isolated liquidation', async () => {
   const legacy=await open();
   await db.query('UPDATE public.futures_positions SET maintenance_model=1 WHERE id=$1',[legacy.id]);
   const modern=await open();
+  await db.query('UPDATE public.futures_positions SET maintenance_model=2 WHERE id=$1',[modern.id]);
   await quote('BTCUSDT',45300);
-  assert.equal((await processEngine()).closed,1);
-  const remaining=await values();assert.equal(remaining.length,1);assert.equal(remaining[0].id,legacy.id);
+  assert.equal((await processEngine()).closed,0);
+  const remaining=await values();assert.equal(remaining.length,2);
   const closed=(await db.query('SELECT id FROM public.futures_position_history')).rows;
-  assert.deepEqual(closed.map(p=>p.id),[modern.id]);
-  await quote('BTCUSDT',44000);assert.equal((await processEngine()).closed,1);
+  assert.deepEqual(closed,[]);
+  await quote('BTCUSDT',44000);assert.equal((await processEngine()).closed,2);
 });
 
 test('an unavailable FX conversion does not abort another client order or hide other positions', async () => {

@@ -48,6 +48,18 @@ test('legacy liquidation entry point keeps a small JPY loss open and converts it
   assert.equal((await db.query('SELECT count(*)::int n FROM public.futures_position_history')).rows[0].n,0);
 });
 
+test('all legacy workers keep a 100x position open after half its margin is lost',async()=>{
+  const p=(await db.query("SELECT public.place_derivative_order($1,'USD/JPY','long',2000,100,'isolated','market',150) result",[client])).rows[0].result;
+  await price(149.25);
+  for(const worker of ['check_futures_liquidations','check_liquidations','process_futures_orders','run_background_processes']) {
+    await db.exec(`SELECT public.${worker}()`);
+    assert.equal((await stored(p.id))?.is_open,true,worker);
+  }
+  await price(148.4);
+  await db.exec('SELECT public.check_futures_liquidations()');
+  assert.equal((await stored(p.id))?.is_open,false);
+});
+
 test('legacy mark-to-market cannot overwrite net USD valuation with raw JPY P&L',async()=>{
   const p=await open(); await price(149.8);
   await db.exec('SELECT public.update_futures_positions()');

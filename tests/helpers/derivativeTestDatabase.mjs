@@ -11,7 +11,7 @@ export function sqlFunction(sql, name) {
   return sql.slice(start, sql.indexOf('$$;', start) + 3);
 }
 
-export async function derivativeDatabase() {
+export async function derivativeDatabase({ fullIsolatedMargin = true } = {}) {
   const db = new PGlite();
   await db.exec(`
     CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
@@ -78,5 +78,6 @@ export async function derivativeDatabase() {
   await db.exec(await migration('20261116230000_add_crm_client_position_opening'));
   await db.exec(sqlFunction(await migration('20261028160000_edit_crm_module_statuses'), 'public.admin_update_module_record'));
   await db.exec(await migration('20261117160000_unify_derivative_position_valuation'));
+  if (fullIsolatedMargin) await db.exec(await migration('20261124140000_use_full_isolated_margin_before_liquidation'));
   return db;
 }

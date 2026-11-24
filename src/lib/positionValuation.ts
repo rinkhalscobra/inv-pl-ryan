@@ -24,3 +24,25 @@ export const positionSizeForMargin = (margin: number, leverage: number, notional
 export const configuredSpreadCost = (spread: { spreadPercentage: number; minSpread: number; maxSpread: number }, notional: number): number => (
   notional > 0 && Number.isFinite(notional) ? Math.min(Math.max(notional * spread.spreadPercentage, spread.minSpread), spread.maxSpread) : 0
 );
+
+/** Preliminary price before costs; open positions use the server's net estimate. */
+export const estimateDerivativeLiquidationPrice = (
+  side: 'long' | 'short',
+  entryPrice: number,
+  leverage: number,
+  marginType: 'isolated' | 'cross' = 'isolated',
+  amount = 0,
+  crossCollateral = 0,
+): number => {
+  const maintenanceRate = marginType === 'isolated' ? 0 : 0.005;
+  if (!(entryPrice > 0) || !(leverage > 0)) return 0;
+  if (marginType === 'cross' && amount > 0 && crossCollateral > 0) {
+    const denominator = amount * (side === 'long' ? 1 - maintenanceRate : 1 + maintenanceRate);
+    const numerator = entryPrice * amount + (side === 'long' ? -crossCollateral : crossCollateral);
+    return Math.max(numerator / denominator, 0.00000001);
+  }
+  const price = side === 'long'
+    ? entryPrice * (1 - 1 / leverage) / (1 - maintenanceRate)
+    : entryPrice * (1 + 1 / leverage) / (1 + maintenanceRate);
+  return Math.max(price, 0.00000001);
+};

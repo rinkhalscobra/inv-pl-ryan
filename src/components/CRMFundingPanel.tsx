@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Clock, Loader2, RefreshCw, Save, XCircle } from 'lucide-react';
+import { CheckCircle2, Clock, Loader2, Pencil, Plus, RefreshCw, Save, XCircle } from 'lucide-react';
 import { supabase } from '../lib/supabaseClient';
 import { depositMethodLabels, formatFundingAmount, fundingStatusLabel, instructionFields, type DepositMethod, type FundingRequest, type PaymentDetails, type PaymentInstructions } from '../lib/funding';
 import AppSelect from './AppSelect';
+import CRMWithdrawalEditor from './CRMWithdrawalEditor';
 
 interface Props {
   userId: string;
@@ -33,6 +34,7 @@ export default function CRMFundingPanel({ userId, auditReason, onReviewed, allow
   const [message, setMessage] = useState<string | null>(null);
   const [review, setReview] = useState<{ row: FundingRequest; decision: 'approve' | 'reject' } | null>(null);
   const [reviewNote, setReviewNote] = useState('');
+  const [withdrawalEditor, setWithdrawalEditor] = useState<{ request: FundingRequest | null } | null>(null);
 
   const loadRequests = useCallback(async () => {
     const { data, error: rpcError } = await supabase.rpc('admin_get_funding_requests', { p_target_user_id: userId });
@@ -101,6 +103,7 @@ export default function CRMFundingPanel({ userId, auditReason, onReviewed, allow
   const hasOverride = settings.client.some(row => row.method === method);
   return <div className="space-y-5">
     <section className={panelClass}>
+      <div className="mb-4 flex justify-end"><button type="button" disabled={busy !== null || Boolean(review)} onClick={() => { setWithdrawalEditor({ request: null }); setError(null); setMessage(null); }} className="flex items-center gap-2 rounded-xl bg-purple-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-purple-500 disabled:opacity-40"><Plus size={16} />Add withdrawal</button></div>
       <div className="mb-4 flex items-center justify-between gap-3"><div><h3 className="flex items-center gap-2 font-semibold text-white"><Clock size={18} className="text-amber-300" />Deposit & withdrawal requests</h3><p className="mt-1 text-xs text-slate-400">Requests belong to this client. Approving a deposit credits the wallet. Rejecting a withdrawal releases its reserved funds.</p></div><button type="button" onClick={() => void loadRequests()} disabled={busy !== null} aria-label="Refresh funding requests" className="text-slate-400 hover:text-white"><RefreshCw size={17} /></button></div>
       {requestError && <p role="alert" className="mb-3 text-sm text-red-300">{requestError}</p>}
       {loading ? <p className="flex items-center gap-2 text-sm text-slate-400"><Loader2 size={17} className="animate-spin" />Loading requests…</p>
@@ -108,6 +111,7 @@ export default function CRMFundingPanel({ userId, auditReason, onReviewed, allow
           : <div className="space-y-3">{requests.map(row => <article key={row.id} className="rounded-xl border border-slate-700/60 bg-slate-950/40 p-4">
             <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="font-semibold capitalize text-white">{row.type === 'withdrawal' ? 'Withdrawal' : 'Deposit'} · {formatFundingAmount(Math.abs(row.amount), row.currency || 'EUR')}</p><p className="mt-1 text-xs text-slate-400">{row.deposit_details?.method ? depositMethodLabels[row.deposit_details.method] : row.withdrawal_details?.withdrawal_type === 'bank' ? 'Bank transfer' : row.currency === 'BTC' ? 'Bitcoin' : row.description}</p></div><span className={`rounded-full px-3 py-1 text-xs font-medium ${row.status === 'pending' ? 'bg-amber-500/15 text-amber-300' : row.status === 'completed' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-red-500/15 text-red-300'}`}>{fundingStatusLabel(row)}</span></div>
             <p className="mt-2 text-xs text-slate-500">{new Date(row.created_at).toLocaleString()}</p><p className="mt-1 break-all font-mono text-xs text-slate-500">{row.id}</p>
+            {row.type === 'withdrawal' && row.status === 'pending' && <button type="button" disabled={busy !== null || Boolean(review)} onClick={() => { setWithdrawalEditor({ request: row }); setError(null); setMessage(null); }} className="mt-3 flex items-center gap-2 rounded-lg border border-purple-500/40 px-4 py-2 text-xs font-semibold text-purple-300 hover:bg-purple-500/10 disabled:opacity-40"><Pencil size={15} />Edit withdrawal</button>}
             {(row.withdrawal_details || row.deposit_details?.instructions) && <details className="mt-3 text-xs text-slate-400"><summary className="cursor-pointer">{row.type === 'withdrawal' ? 'Payout details' : 'Payment instructions at submission'}</summary><dl className="mt-3 grid gap-2 sm:grid-cols-2">{Object.entries(row.withdrawal_details || row.deposit_details?.instructions || {}).filter(([, value]) => value !== null && value !== '').map(([key, value]) => <div key={key}><dt className="capitalize text-slate-500">{key.replace(/_/g, ' ')}</dt><dd className="mt-1 whitespace-pre-wrap break-all text-slate-200">{String(value)}</dd></div>)}</dl></details>}
             {row.status === 'pending' && <div className="mt-4 flex flex-wrap gap-2"><button type="button" disabled={busy !== null} onClick={() => { setReview({ row, decision: 'approve' }); setReviewNote(''); setError(null); }} className="flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"><CheckCircle2 size={15} />Approve</button><button type="button" disabled={busy !== null} onClick={() => { setReview({ row, decision: 'reject' }); setReviewNote(''); setError(null); }} className="flex items-center gap-2 rounded-lg border border-red-500/40 px-4 py-2 text-xs font-semibold text-red-300 hover:bg-red-500/10 disabled:opacity-40"><XCircle size={15} />Reject</button></div>}
           </article>)}</div>}
@@ -126,6 +130,12 @@ export default function CRMFundingPanel({ userId, auditReason, onReviewed, allow
     </section>
     {message && <p role="status" className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-4 text-sm text-emerald-300">{message}</p>}
     {error && <p role="alert" className="rounded-xl border border-red-500/25 bg-red-500/10 p-4 text-sm text-red-300">{error}</p>}
+    {withdrawalEditor && <CRMWithdrawalEditor userId={userId} request={withdrawalEditor.request} auditReason={auditReason} onClose={() => setWithdrawalEditor(null)} onSaved={() => {
+      setMessage(withdrawalEditor.request ? 'Withdrawal updated. The reserved funds have been adjusted.' : 'Withdrawal created and funds reserved. The request is pending review.');
+      setWithdrawalEditor(null);
+      void loadRequests();
+      onReviewed();
+    }} />}
 
     {review && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"><section role="dialog" aria-modal="true" aria-labelledby="funding-review-title" className="w-full max-w-lg rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl"><h3 id="funding-review-title" className="text-lg font-semibold capitalize text-white">{review.decision} {review.row.type === 'withdrawal' ? 'withdrawal' : 'deposit'}</h3><p className="mt-3 text-sm text-slate-300">{formatFundingAmount(Math.abs(review.row.amount), review.row.currency || 'EUR')} · Reference {review.row.id}</p><p className="mt-3 text-sm text-slate-400">{review.row.type === 'withdrawal' ? review.decision === 'approve' ? 'Confirm that the payout has been arranged. Approval marks this withdrawal as completed; the payout is handled manually.' : 'The reserved amount will be returned to this client’s available balance.' : review.decision === 'approve' ? 'Confirm that payment has been received. Approval credits this client’s wallet.' : 'The request will be rejected and no funds will be credited.'}</p><label className="mt-5 block text-xs text-slate-400">Review note (required)<textarea autoFocus rows={3} value={reviewNote} onChange={event => setReviewNote(event.target.value)} className={`${fieldClass} mt-1.5`} /></label>{error && <p role="alert" className="mt-3 text-sm text-red-300">{error}</p>}<div className="mt-5 flex gap-3"><button type="button" onClick={() => setReview(null)} disabled={busy !== null} className="flex-1 rounded-xl border border-slate-600 py-2.5 text-sm text-white">Cancel</button><button type="button" onClick={() => void submitReview()} disabled={busy !== null || !reviewNote.trim()} className={`flex flex-1 items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold text-white disabled:opacity-40 ${review.decision === 'approve' ? 'bg-emerald-600' : 'bg-red-600'}`}>{busy && <Loader2 size={16} className="animate-spin" />}Confirm {review.decision === 'approve' ? 'approval' : 'rejection'}</button></div></section></div>}
   </div>;

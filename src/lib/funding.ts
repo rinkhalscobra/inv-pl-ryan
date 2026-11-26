@@ -1,6 +1,8 @@
 export type DepositMethod = 'btc' | 'crypto' | 'bank';
 export type DepositCurrency = 'EUR' | 'USD' | 'BTC';
 export type PaymentDetails = Record<string, string>;
+export const MINIMUM_FIAT_WITHDRAWAL = 10;
+export const MAXIMUM_FIAT_WITHDRAWAL = 1_000_000;
 
 /** Round down: a rounded-up cent must never exceed spendable cash. */
 export const maximumFiatWithdrawal = (available: number) => (

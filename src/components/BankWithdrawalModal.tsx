@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { maximumFiatWithdrawal } from '../lib/funding';
+import { maximumFiatWithdrawal, MINIMUM_FIAT_WITHDRAWAL, MAXIMUM_FIAT_WITHDRAWAL } from '../lib/funding';
 import { X, CreditCard, ArrowUpRight, AlertTriangle, CheckCircle, Clock, Copy, ExternalLink, Building, User, Landmark } from 'lucide-react';
 
 interface BankWithdrawalModalProps {
@@ -74,8 +74,8 @@ const BankWithdrawalModal: React.FC<BankWithdrawalModalProps> = ({
     
     // Validate input
     const parsedAmount = parseFloat(amount);
-    if (!Number.isFinite(parsedAmount) || parsedAmount < 100 || parsedAmount > 1000000) {
-      setError(`Minimum bank withdrawal is ${formatAmount(100)}`);
+    if (!Number.isFinite(parsedAmount) || parsedAmount < MINIMUM_FIAT_WITHDRAWAL || parsedAmount > MAXIMUM_FIAT_WITHDRAWAL) {
+      setError(`Bank withdrawal must be between ${formatAmount(MINIMUM_FIAT_WITHDRAWAL)} and ${formatAmount(MAXIMUM_FIAT_WITHDRAWAL)}`);
       return;
     }
     
@@ -209,7 +209,7 @@ const BankWithdrawalModal: React.FC<BankWithdrawalModalProps> = ({
                 </div>
               </div>
               <p className="text-xs text-slate-500 mt-0.5 sm:mt-1 ml-1">
-                Minimum withdrawal: {formatAmount(100)}
+                Minimum withdrawal: {formatAmount(MINIMUM_FIAT_WITHDRAWAL)}
               </p>
             </div>
 
@@ -301,7 +301,7 @@ const BankWithdrawalModal: React.FC<BankWithdrawalModalProps> = ({
 
             <button
               type="submit"
-              disabled={loading || !amount || !bankName || !accountNumber || !iban || !beneficiaryName}
+              disabled={loading || !amount || !bankName.trim() || (currency === 'USD' && !accountNumber.trim()) || !iban.trim() || !beneficiaryName.trim()}
               className="w-full bg-gradient-to-r from-blue-500 to-cyan-500 hover:from-blue-600 hover:to-cyan-600 disabled:from-slate-700 disabled:to-slate-800 text-white py-2 sm:py-3 rounded-xl font-semibold transition-all duration-300 shadow-lg shadow-blue-500/25 flex items-center justify-center gap-2 text-sm sm:text-base"
             >
               {loading ? (

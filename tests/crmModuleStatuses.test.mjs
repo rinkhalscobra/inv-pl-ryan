@@ -112,6 +112,7 @@ before(async () => {
     FOR EACH ROW EXECUTE FUNCTION public.apply_wallet_transaction_balance()`);
   await db.exec('BEGIN');
   await db.exec(await migration('20261124230000_correct_fiat_funding_and_remove_bank_fees'));
+  await db.exec(await migration('20261126120000_crm_withdrawal_creation_and_editing'));
   await db.exec('COMMIT');
   await db.exec(`ALTER TABLE public.transactions ENABLE ROW LEVEL SECURITY;
     CREATE POLICY "Users can view own transactions" ON public.transactions FOR SELECT TO authenticated USING(auth.uid()=user_id);
@@ -521,6 +522,138 @@ test('legacy bank withdrawal also charges zero fee', async () => {
   await login(client);
   const result = (await db.query("SELECT public.request_bank_withdrawal(100,'Bank','123','DE891234','Client') result")).rows[0].result;
   assert.equal(result.fee, 0); assert.equal(result.estimated_payout, 100); assert.equal(await wallet(), 890);
+});
+
+test('clients can withdraw exactly 10 EUR or USD; direct, legacy and retry endpoints enforce the new minimum', async () => {
+  await login(client);
+  for (const currency of ['EUR','USD']) {
+    await rejects(() => withdrawOnce(currency,randomUUID(),9.99), /between 10 and/);
+    const key=randomUUID(); const first=await withdrawOnce(currency,key,10);
+    assert.deepEqual(await withdrawOnce(currency,key,10),first);
+    assert.equal(first.estimated_payout,10);
+    await db.query("SELECT public.request_fiat_withdrawal($1,10,'Bank','123','DE891234','Client')",[currency]);
+  }
+  await rejects(() => db.query("SELECT public.request_bank_withdrawal(9.99,'Bank','123','DE891234','Client')"),/between 10 and/);
+  await db.query("SELECT public.request_bank_withdrawal(10,'Bank','123','DE891234','Client')");
+  assert.equal(await wallet(),967); assert.equal(await wallet('USD'),980);
+});
+
+const bankPayout={bank_name:'Client Bank',account_number:'12345678',routing_number:'DE891234',beneficiary_name:'Selected Client'};
+const btcPayout={recipient_address:'bc1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq',network:'BTC'};
+async function saveWithdrawal({ currency='EUR',amount=10,row=null,details=currency==='BTC'?btcPayout:bankPayout,
+  key=randomUUID(),target=client,reason='Client payout request',expected=row ? {amount:row.amount,currency:row.currency,withdrawal_details:row.withdrawal_details} : null }={}) {
+  return (await db.query('SELECT public.admin_save_client_withdrawal($1,$2,$3,$4,$5,$6,$7,$8) result',
+    [target,row?.id || null,currency,amount,details,reason,key,expected])).rows[0].result;
+}
+
+test('CRM creates and edits EUR, USD and BTC pending withdrawals with exact reservation deltas and retry safety', async () => {
+  for (const currency of ['EUR','USD','BTC']) {
+    await db.exec('SAVEPOINT currency');
+    const asset=currency==='EUR'?'USDT':currency; const unit=currency==='BTC'?0.001:10; const factor=currency==='EUR'?1.1:1;
+    const key=randomUUID(); const created=await saveWithdrawal({currency,amount:unit,key});
+    assert.deepEqual(await saveWithdrawal({currency,amount:unit,key}),created);
+    assert.equal(created.transaction.user_id,client); assert.equal(created.transaction.status,'pending');
+    assert.equal(await wallet(asset),1000-unit*factor);
+    await rejects(() => saveWithdrawal({currency,amount:unit*2,key}),/different funding operation/);
+    await db.exec("UPDATE public.cfd_market_quotes SET price=1.5");
+    const editKey=randomUUID();
+    const changed=await saveWithdrawal({currency,amount:unit*2,row:created.transaction,key:editKey});
+    assert.equal(changed.transaction_id,created.transaction_id);
+    assert.equal(await wallet(asset),1000-unit*2*factor);
+    assert.deepEqual(await saveWithdrawal({currency,amount:unit*2,row:created.transaction,key:editKey}),changed);
+    assert.equal(await wallet(asset),1000-unit*2*factor);
+    const reduced=await saveWithdrawal({currency,amount:unit,row:changed.transaction});
+    assert.equal(await wallet(asset),1000-unit*factor);
+    assert.equal((await reviewFunding(reduced.transaction_id)).status,'completed');
+    assert.equal(await wallet(asset),1000-unit*factor);
+    await rejects(() => saveWithdrawal({currency,amount:unit,row:reduced.transaction}),/Only pending/);
+    const audits=(await db.query("SELECT * FROM public.admin_action_logs WHERE action IN('create_client_withdrawal','edit_client_withdrawal')")).rows;
+    assert.equal(audits.length,3);
+    assert.ok(audits.every(a=>a.company_id===company && a.target_user_id===client && a.admin_user_id===admin));
+    assert.equal(audits[1].before_data.id,created.transaction_id);
+    await db.exec('ROLLBACK TO SAVEPOINT currency; RELEASE SAVEPOINT currency');
+  }
+});
+
+test('editing payout details preserves the reservation and rejection refunds the edited amount exactly once', async () => {
+  for (const currency of ['EUR','USD','BTC']) {
+    await db.exec('SAVEPOINT currency');
+    const amount=currency==='BTC'?0.01:25; const created=await saveWithdrawal({currency,amount});
+    const before=await wallet(currency==='EUR'?'USDT':currency);
+    const details=currency==='BTC'?{...btcPayout,network:'LIGHTNING',recipient_address:'lnbc123456789012345678901234567890'}
+      :{...bankPayout,beneficiary_name:'Corrected Beneficiary',routing_number:'GB821234'};
+    await db.exec("UPDATE public.cfd_market_quotes SET timestamp=now()-interval '4 days'");
+    const edited=await saveWithdrawal({currency,amount,row:created.transaction,details});
+    assert.equal(await wallet(currency==='EUR'?'USDT':currency),before);
+    assert.equal(edited.transaction.withdrawal_details.estimated_payout ?? edited.transaction.withdrawal_details.estimated_payout_btc,
+      currency==='BTC'?amount-0.0005:amount);
+    await reviewFunding(edited.transaction_id,'reject'); await reviewFunding(edited.transaction_id,'reject');
+    assert.equal(await wallet(currency==='EUR'?'USDT':currency),1000);
+    await rejects(() => saveWithdrawal({currency,amount,row:edited.transaction}),/Only pending/);
+    await db.exec('ROLLBACK TO SAVEPOINT currency; RELEASE SAVEPOINT currency');
+  }
+});
+
+test('withdrawal edits reject stale forms, wrong owners, currency changes and insufficient funds atomically', async () => {
+  const first=await saveWithdrawal();
+  const changed=await saveWithdrawal({row:first.transaction,amount:20});
+  await rejects(() => saveWithdrawal({row:first.transaction,amount:30}),/withdrawal changed/);
+  await rejects(() => saveWithdrawal({row:changed.transaction,currency:'USD'}),/currency cannot be changed/);
+  await rejects(() => saveWithdrawal({row:{...changed.transaction,id:randomUUID()}}),/not found for this client/);
+  const wrongOwner=await withdrawal('USD',otherClient);
+  await rejects(() => saveWithdrawal({row:{...changed.transaction,id:wrongOwner},currency:'USD'}),/not found for this client/);
+  const before=(await db.query('SELECT * FROM public.transactions WHERE id=$1',[first.transaction_id])).rows[0];
+  const count=(await db.query('SELECT count(*) n FROM public.admin_action_logs')).rows[0].n;
+  await rejects(() => saveWithdrawal({row:changed.transaction,amount:1000}),/Insufficient withdrawable/);
+  assert.equal(await wallet(),978);
+  assert.deepEqual((await db.query('SELECT * FROM public.transactions WHERE id=$1',[first.transaction_id])).rows[0],before);
+  assert.equal((await db.query('SELECT count(*) n FROM public.admin_action_logs')).rows[0].n,count);
+  await rejects(() => db.query('UPDATE public.transactions SET amount=-30 WHERE id=$1',[first.transaction_id]),/immutable/);
+  assert.notEqual((await db.query("SELECT current_setting('crm.pending_withdrawal_edit',true) flag")).rows[0].flag,first.transaction_id);
+});
+
+test('CRM withdrawals preserve trading margin and Cross-loss reserves on both creation and amount increases', async () => {
+  const first=await saveWithdrawal({amount:10});
+  await db.query("INSERT INTO public.futures_positions VALUES($1,100,true,'cross',-800)",[client]);
+  await db.query("INSERT INTO public.futures_orders VALUES($1,50,'open')",[client]);
+  await rejects(() => saveWithdrawal({amount:40}),/Insufficient withdrawable/);
+  await rejects(() => saveWithdrawal({row:first.transaction,amount:50}),/Insufficient withdrawable/);
+  const reduced=await saveWithdrawal({row:first.transaction,amount:10,details:{...bankPayout,bank_name:'Corrected Bank'}});
+  assert.equal(reduced.transaction.withdrawal_details.bank_name,'Corrected Bank');
+  assert.equal(await wallet(),989);
+  assert.equal(await wallet('USD'),1000); assert.equal(await wallet('BTC'),1000);
+});
+
+test('CRM withdrawal access, KYC, audit, numeric and destination validation cannot be bypassed', async () => {
+  await rejects(() => saveWithdrawal({target:otherClient}),/Account belongs to another company/);
+  await rejects(() => saveWithdrawal({reason:'  '}),/audit reason/);
+  for (const amount of [NaN,Infinity,-Infinity,0,-1,9.99,10.001,1000001]) {
+    await rejects(() => saveWithdrawal({amount}),/Use 10/);
+  }
+  await rejects(() => saveWithdrawal({currency:'GBP'}),/Unsupported/);
+  await rejects(() => saveWithdrawal({details:{}}),/Complete bank details/);
+  await rejects(() => saveWithdrawal({currency:'BTC',amount:0.001,details:{...btcPayout,recipient_address:'invalid'}}),/valid BTC destination/);
+  await rejects(() => saveWithdrawal({currency:'BTC',amount:0.001000001}),/Use 10/);
+  await db.query("UPDATE public.users SET kyc_status='pending' WHERE id=$1",[client]);
+  await rejects(() => saveWithdrawal(),/Identity verification/);
+  await db.query("UPDATE public.users SET kyc_status='verified' WHERE id=$1",[client]);
+  await login(client); await rejects(() => saveWithdrawal(),/Administrator access required/);
+  await login(''); await rejects(() => saveWithdrawal(),/Authentication required/);
+  const signature='public.admin_save_client_withdrawal(uuid,uuid,text,numeric,jsonb,text,uuid,jsonb)';
+  assert.equal((await db.query("SELECT has_function_privilege('anon',$1,'EXECUTE') allowed",[signature])).rows[0].allowed,false);
+  assert.equal((await db.query("SELECT has_function_privilege('authenticated','crm_private.reconcile_pending_withdrawal_edit(public.transactions,public.transactions)','EXECUTE') allowed")).rows[0].allowed,false);
+});
+
+test('withdrawal migration can be reapplied without changing existing wallets, requests or audit history', async () => {
+  const created=await saveWithdrawal();
+  const before=(await db.query('SELECT to_jsonb(t) row FROM public.transactions t ORDER BY id')).rows;
+  const auditCount=(await db.query('SELECT count(*) n FROM public.admin_action_logs')).rows[0].n;
+  await db.exec(await migration('20261126120000_crm_withdrawal_creation_and_editing'));
+  assert.equal(await wallet(),989);
+  assert.deepEqual((await db.query('SELECT to_jsonb(t) row FROM public.transactions t ORDER BY id')).rows,before);
+  assert.equal((await db.query('SELECT count(*) n FROM public.admin_action_logs')).rows[0].n,auditCount);
+  await saveWithdrawal({row:created.transaction,amount:20}); assert.equal(await wallet(),978);
+  await login(client); await withdrawOnce('EUR',randomUUID(),10); assert.equal(await wallet(),967);
 });
 
 test('CRM deposits credit native EUR or USD once and reject reused keys or fractional cents', async () => {

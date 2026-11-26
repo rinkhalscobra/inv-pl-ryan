@@ -2,7 +2,8 @@
 
 Before publishing the updated web app, apply the database migration
 `20261116120000_manual_funding_requests.sql`, followed by
-`20261124230000_correct_fiat_funding_and_remove_bank_fees.sql`.
+`20261124230000_correct_fiat_funding_and_remove_bank_fees.sql`, then
+`20261126120000_crm_withdrawal_creation_and_editing.sql`.
 
 The web app calls authenticated database functions directly. Redeploy
 `create-manual-deposit` as well if older clients still use that Edge Function;
@@ -10,6 +11,15 @@ it now delegates to the same request function.
 
 In the CRM, open a client and select **Deposits & withdrawals**:
 
+- Use **Add withdrawal** to create a pending EUR, USD or BTC withdrawal for
+  the selected client. Enter payout details and an audit reason. The server
+  requires verified KYC and reserves only available funds. Bank minimum: 10 EUR
+  or USD; BTC minimum: 0.001 BTC.
+- Use **Edit withdrawal** on a pending request to correct the amount or payout
+  details. Saving adjusts only the reservation difference and preserves the
+  request ID, currency and original EUR conversion rate. Approved and rejected
+  requests cannot be edited here. Concurrent changes require reopening the form.
+  Creation and editing retain before/after audit records and support safe retries.
 - Review pending deposits and withdrawals using **Approve** or **Reject**.
   A review note is required and saved in the audit log. Approve deposits after
   confirming receipt of payment. Arrange a withdrawal payout manually before

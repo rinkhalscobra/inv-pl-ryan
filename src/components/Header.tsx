@@ -211,6 +211,7 @@ const Header: React.FC<HeaderProps> = ({
     if (tradingMode === 'cfd') {
       const term = searchTerm.trim().toLowerCase();
       return CFD_INSTRUMENTS
+        .filter(instrument => !instrument.retired)
         .filter(instrument => !term
           || instrument.symbol.toLowerCase().includes(term)
           || instrument.name.toLowerCase().includes(term)

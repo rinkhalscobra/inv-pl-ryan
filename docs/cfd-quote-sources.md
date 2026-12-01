@@ -6,6 +6,17 @@ source timestamps in `cfd_market_quotes`; the browser reads those rows through
 Supabase. API credentials remain in Edge Function secrets.
 
 Both CFD and Futures catalog jobs fetch supported instruments every minute.
+VOO, SOXX, GLD, SLV and BITO are retired from the market selectors and new-order
+catalog. Their metadata and historical quotes remain available. Migration
+`20261201120000_retire_overlapping_cfd_markets.sql` blocks new market/limit
+orders in the shared engine and removes them from the CRM catalog. Its
+service-role-only `retired_cfd_quote_symbols()` query keeps each retired ETF
+in the server's quote refresh only while it has an open position or pending
+order. Existing positions can close and existing pending orders can fill or
+be cancelled. Browser database reads retain these quotes for position valuation.
+Deploy this migration before the updated `cfd-market-data` function and frontend.
+Run `npm run test:retired-markets` to verify retirement and settlement continuity.
+
 While either workspace is open, its selected market requests fresh prices and
 one-minute OHLC candles from Twelve Data every minute. The
 database refresh lease is anchored to the **start** of each request, with five

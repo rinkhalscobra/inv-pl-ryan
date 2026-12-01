@@ -1,6 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.39.0";
-import { CFD_INSTRUMENTS } from "../../../src/constants/tradingPairs.ts";
+import { getCfdQuoteInstruments } from "./catalog.ts";
 
 type InstrumentType = "forex" | "commodity" | "stock" | "index";
 type RequestedInstrument = { symbol: string; type: InstrumentType };
@@ -66,12 +66,6 @@ const toTwelveSymbol = (instrument: RequestedInstrument): string | null => {
   if (instrument.symbol === "SAMSUNG") return null;
   return /^[A-Z][A-Z0-9.]{0,11}$/.test(instrument.symbol) ? instrument.symbol : null;
 };
-
-const supportedInstruments: RequestedInstrument[] = CFD_INSTRUMENTS
-  .filter(item => item.active && item.tradable !== false)
-  .map(item => ({ symbol: item.symbol.toUpperCase(), type: item.type }))
-  .filter(item => toTwelveSymbol(item) !== null);
-const supportedBySymbol = new Map(supportedInstruments.map(item => [item.symbol, item]));
 
 const validInstrument = (value: unknown): value is RequestedInstrument => {
   if (!value || typeof value !== "object") return false;
@@ -278,6 +272,13 @@ Deno.serve(async (request: Request) => {
     if (!isScheduledSync && requested.length === 0) return json({ error: "No valid instruments supplied" }, 400);
     const selectedSymbol = isScheduledSync && body.action === "sync_selected"
       ? String(body.symbol || "").toUpperCase() : requested.length === 1 ? requested[0] : "";
+    const { data: retiredInUse, error: exposureError } = await admin.rpc("retired_cfd_quote_symbols");
+    if (exposureError) throw exposureError;
+    const supportedInstruments: RequestedInstrument[] = getCfdQuoteInstruments(
+      (retiredInUse || []).map((item: { symbol: string }) => item.symbol)
+    ).map(item => ({ symbol: item.symbol.toUpperCase(), type: item.type }))
+      .filter(item => toTwelveSymbol(item) !== null);
+    const supportedBySymbol = new Map(supportedInstruments.map(item => [item.symbol, item]));
     const instruments = selectedSymbol
       ? [supportedBySymbol.get(selectedSymbol)].filter((item): item is RequestedInstrument => Boolean(item))
       : supportedInstruments;

@@ -80,7 +80,7 @@ const SearchablePairSelector: React.FC<SearchablePairSelectorProps> = ({
 
   const getFilteredTickers = useCallback(() => {
     if (tradingMode === 'cfd') {
-      let cfdInstruments = [...CFD_INSTRUMENTS];
+      let cfdInstruments = CFD_INSTRUMENTS.filter(instrument => !instrument.retired);
 
       if (searchTerm.trim()) {
         const term = searchTerm.toLowerCase();

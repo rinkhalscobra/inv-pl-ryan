@@ -29,6 +29,7 @@ export interface CfdInstrumentConfig {
   providerSymbol?: string;
   tradingViewSymbol?: string;
   tradable?: boolean;
+  retired?: boolean;
   searchAliases?: string[];
 }
 
@@ -243,15 +244,15 @@ const CFD_INSTRUMENTS_BASE: CfdInstrumentConfig[] = [
   { symbol: 'XLU', name: 'Utilities Select Sector SPDR Fund', type: 'index', active: true },
   { symbol: 'IYR', name: 'iShares US Real Estate ETF', type: 'index', active: true },
   { symbol: 'SMH', name: 'VanEck Semiconductor ETF', type: 'index', active: true },
-  { symbol: 'SOXX', name: 'iShares Semiconductor ETF', type: 'index', active: true },
+  { symbol: 'SOXX', name: 'iShares Semiconductor ETF', type: 'index', active: false, retired: true },
   { symbol: 'TLT', name: 'iShares 20+ Year Treasury Bond ETF', type: 'index', active: true },
   { symbol: 'HYG', name: 'iShares iBoxx High Yield Corporate Bond ETF', type: 'index', active: true },
-  { symbol: 'GLD', name: 'SPDR Gold Trust', type: 'index', active: true },
-  { symbol: 'SLV', name: 'iShares Silver Trust', type: 'index', active: true },
-  { symbol: 'BITO', name: 'ProShares Bitcoin Strategy ETF', type: 'index', active: true },
+  { symbol: 'GLD', name: 'SPDR Gold Trust', type: 'index', active: false, retired: true },
+  { symbol: 'SLV', name: 'iShares Silver Trust', type: 'index', active: false, retired: true },
+  { symbol: 'BITO', name: 'ProShares Bitcoin Strategy ETF', type: 'index', active: false, retired: true },
   { symbol: 'SPYD', name: 'SPDR Portfolio S&P 500 High Dividend ETF', type: 'index', active: true },
   { symbol: 'JEPI', name: 'JPMorgan Equity Premium Income ETF', type: 'index', active: true },
-  { symbol: 'VOO', name: 'Vanguard S&P 500 ETF', type: 'index', active: true },
+  { symbol: 'VOO', name: 'Vanguard S&P 500 ETF', type: 'index', active: false, retired: true },
 
   // Requested global indices. Proxy-backed markets are labelled explicitly.
   { symbol: 'UKX', name: 'FTSE 100', type: 'index', active: false, category: 'indices' },

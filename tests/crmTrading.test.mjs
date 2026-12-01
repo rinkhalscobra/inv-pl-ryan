@@ -85,6 +85,8 @@ before(async () => {
   await db.exec(sqlFunction(await migration('20261028160000_edit_crm_module_statuses'), 'public.admin_update_module_record'));
   await db.exec(await migration('20261117160000_unify_derivative_position_valuation'));
   await db.exec(await migration('20261124140000_use_full_isolated_margin_before_liquidation'));
+  await db.exec('ALTER TABLE public.futures_orders ADD COLUMN symbol text');
+  await db.exec(await migration('20261201120000_retire_overlapping_cfd_markets'));
 });
 beforeEach(async () => { await db.exec('BEGIN'); await login(); });
 afterEach(async () => { await db.exec('ROLLBACK'); });

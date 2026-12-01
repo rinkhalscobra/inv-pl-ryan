@@ -51,6 +51,12 @@ const FREE_PRICE_INSTRUMENTS = CFD_INSTRUMENTS
   .filter(instrument => instrument.active && instrument.tradable !== false)
   .map(instrument => ({ symbol: instrument.symbol, type: instrument.type }));
 const FREE_PRICE_SYMBOLS = new Set(FREE_PRICE_INSTRUMENTS.map(instrument => instrument.symbol));
+// Retired markets may still have positions. Read their stored quotes without
+// adding them back to the browser's provider refresh requests.
+const STORED_PRICE_SYMBOLS = new Set([
+  ...FREE_PRICE_SYMBOLS,
+  ...CFD_INSTRUMENTS.filter(instrument => instrument.retired).map(instrument => instrument.symbol)
+]);
 const PRICE_REFRESH_INTERVAL_MS = 60 * 1000;
 const SELECTED_QUOTE_INTERVAL_MS = 60 * 1000;
 const quoteTime = (item: MarketDataItem) => Date.parse(item.timestamp || '') || 0;
@@ -70,7 +76,7 @@ export const MarketDataProvider: React.FC<MarketDataProviderProps> = ({ children
 
   const loadDatabaseFallback = useCallback(async (symbol?: string) => {
     try {
-      const cfdSymbols = symbol ? [symbol] : FREE_PRICE_INSTRUMENTS.map(instrument => instrument.symbol);
+      const cfdSymbols = symbol ? [symbol] : [...STORED_PRICE_SYMBOLS];
       const rows: Array<Record<string, string | number | null>> = [];
 
       for (let index = 0; index < cfdSymbols.length; index += 100) {
@@ -226,7 +232,7 @@ export const MarketDataProvider: React.FC<MarketDataProviderProps> = ({ children
 
           const rawSymbol = String(row.symbol);
           const appSymbol = resolveCfdAppSymbol(rawSymbol) || wsSymbolToAppSymbol(rawSymbol);
-          if (!FREE_PRICE_SYMBOLS.has(appSymbol)) return;
+          if (!STORED_PRICE_SYMBOLS.has(appSymbol)) return;
           const item: MarketDataItem = {
             symbol: appSymbol,
             price: Number(row.price) || 0,

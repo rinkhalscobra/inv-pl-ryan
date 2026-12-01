@@ -211,11 +211,12 @@ const Markets: React.FC<MarketsProps> = ({
   };
 
   const getFilteredMarketData = useCallback(() => {
-    const predefinedList = tradingMode === 'cfd' ? CFD_INSTRUMENTS : TOP_CRYPTO_PAIRS;
+    const cfdInstruments = CFD_INSTRUMENTS.filter(instrument => !instrument.retired);
+    const predefinedList = tradingMode === 'cfd' ? cfdInstruments : TOP_CRYPTO_PAIRS;
 
     let filteredByCategory = predefinedList;
     if (tradingMode === 'cfd') {
-      filteredByCategory = CFD_INSTRUMENTS.filter(instrument => instrument.type === cfdCategory);
+      filteredByCategory = cfdInstruments.filter(instrument => instrument.type === cfdCategory);
       if (cfdCategory === 'stock' && stockCategory !== 'all') {
         filteredByCategory = filteredByCategory.filter(instrument => instrument.category === stockCategory);
       }

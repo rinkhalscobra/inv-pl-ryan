@@ -4,7 +4,6 @@ This guide provides detailed instructions for implementing a giveaway management
 
 ---
 
-## Table of Contents
 1. [Database Connection Setup](#database-connection-setup)
 2. [Required Database Tables](#required-database-tables)
 3. [CRM Features to Implement](#crm-features-to-implement)

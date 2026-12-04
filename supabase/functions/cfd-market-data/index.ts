@@ -1,38 +1,15 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.39.0";
 import { getCfdQuoteInstruments } from "./catalog.ts";
+import { getCfdConversionSymbol, normalizeCfdCandles, toTwelveSymbol, twelveQuoteToRow } from "./provider.ts";
+import type { MarketRow, RequestedInstrument, TwelveCandle } from "./provider.ts";
+import { fetchTwelveQuotes, isCurrentTwelveQuote, matchesTwelveSymbol } from "../_shared/twelveDataQuotes.ts";
 
-type InstrumentType = "forex" | "commodity" | "stock" | "index";
-type RequestedInstrument = { symbol: string; type: InstrumentType };
-type TwelveQuote = {
-  symbol?: string;
-  status?: string;
-  close?: string | number;
-  percent_change?: string | number;
-  high?: string | number;
-  low?: string | number;
-  volume?: string | number;
-  timestamp?: number;
-  last_quote_at?: number;
-  is_market_open?: boolean;
-};
 type TwelveTimeSeries = {
   status?: string;
-  values?: Array<{ datetime: string; open: string; high: string; low: string; close: string; volume?: string }>;
+  meta?: { symbol?: string; exchange?: string; interval?: string };
+  values?: TwelveCandle[];
 };
-type MarketRow = {
-  symbol: string;
-  price: number;
-  change_24h: number;
-  high_price_24h: number;
-  low_price_24h: number;
-  volume_24h: number;
-  timestamp: string;
-  updated_at: string;
-  provider_symbol: string;
-  is_market_open: boolean | null;
-};
-
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
@@ -45,28 +22,8 @@ const json = (body: Record<string, unknown>, status = 200) => new Response(JSON.
 const SELECTED_CACHE_MS = 60 * 1000;
 const CATALOG_CACHE_MS = 60 * 1000;
 const MAX_INSTRUMENTS = 220;
-const TWELVE_BATCH_SIZE = 20;
-const activeRefreshes = new Map<string, Promise<{ updated: number; sources: string[] }>>();
-const twelveCommoditySymbols: Record<string, string> = {
-  "XAG/USD": "XAG/USD",
-  "BCO/USD": "XBR/USD",
-  "WTICO/USD": "WTI/USD",
-  "XPT/USD": "XPT/USD",
-  "XAU/USD": "XAU/USD",
-  "XPD/USD": "XPD/USD",
-};
-// These app symbols have a different meaning on Twelve Data or are exchange
-// proxies that must retain their existing index mapping.
-const twelveIndexExclusions = new Set(["CAC", "ASX", "NI225", "STOXX50", "KOSPI"]);
-
-const toTwelveSymbol = (instrument: RequestedInstrument): string | null => {
-  if (instrument.type === "commodity") return twelveCommoditySymbols[instrument.symbol] || null;
-  if (instrument.type === "forex") return /^[A-Z]{3}\/[A-Z]{3}$/.test(instrument.symbol) ? instrument.symbol : null;
-  if (instrument.type === "index" && twelveIndexExclusions.has(instrument.symbol)) return null;
-  if (instrument.symbol === "SAMSUNG") return null;
-  return /^[A-Z][A-Z0-9.]{0,11}$/.test(instrument.symbol) ? instrument.symbol : null;
-};
-
+type RefreshResult = { updated: number; sources: string[]; current: number; unavailable: string[]; closed: string[] };
+const activeRefreshes = new Map<string, Promise<RefreshResult>>();
 const validInstrument = (value: unknown): value is RequestedInstrument => {
   if (!value || typeof value !== "object") return false;
   const item = value as RequestedInstrument;
@@ -81,21 +38,6 @@ const chunk = <T,>(items: T[], size: number): T[][] => {
   const result: T[][] = [];
   for (let index = 0; index < items.length; index += size) result.push(items.slice(index, index + size));
   return result;
-};
-
-const fetchTwelveBatch = async (symbols: string[], apiKey: string): Promise<Record<string, TwelveQuote>> => {
-  const url = `https://api.twelvedata.com/quote?symbol=${encodeURIComponent(symbols.join(","))}`;
-  const response = await fetch(url, {
-    headers: { Accept: "application/json", Authorization: `apikey ${apiKey}` },
-    signal: AbortSignal.timeout(12_000),
-  });
-  if (!response.ok) throw new Error(`Twelve Data returned ${response.status}`);
-  const data = await response.json() as TwelveQuote | Record<string, TwelveQuote>;
-  if (symbols.length === 1) return { [symbols[0]]: data as TwelveQuote };
-  if (!data || typeof data !== "object" || "status" in data) {
-    throw new Error("Twelve Data returned no batch quotes");
-  }
-  return data as Record<string, TwelveQuote>;
 };
 
 const refreshCandles = async (admin: ReturnType<typeof createClient>, instrument: RequestedInstrument) => {
@@ -115,23 +57,29 @@ const refreshCandles = async (admin: ReturnType<typeof createClient>, instrument
     });
     if (!response.ok) throw new Error(`Twelve Data candles returned HTTP ${response.status}`);
     const data = await response.json() as TwelveTimeSeries;
-    if (data.status === "error" || !Array.isArray(data.values) || !data.values.length) {
+    if (data.status === "error" || !matchesTwelveSymbol(data.meta, providerSymbol)
+      || !Array.isArray(data.values) || !data.values.length) {
       throw new Error(`Twelve Data returned no candles for ${instrument.symbol}`);
     }
     const updatedAt = new Date().toISOString();
-    const candles = data.values.map(value => {
-      const time = Date.parse(value.datetime.replace(" ", "T") + "Z");
-      const open = Number(value.open);
-      const high = Number(value.high);
-      const low = Number(value.low);
-      const close = Number(value.close);
-      if (![time, open, high, low, close].every(Number.isFinite)
-        || Math.min(open, high, low, close) <= 0 || time > Date.now() + 60_000) return null;
-      return {
-        symbol: instrument.symbol, candle_time: new Date(time).toISOString(),
-        open, high, low, close, volume: Number(value.volume) || 0, updated_at: updatedAt,
-      };
-    }).filter((row): row is NonNullable<typeof row> => row !== null);
+    const conversionSymbol = getCfdConversionSymbol(instrument);
+    let conversionValues: TwelveCandle[] = [];
+    if (conversionSymbol) {
+      const dates = data.values.map(value => value.datetime).sort();
+      const params = new URLSearchParams({ symbol: conversionSymbol, interval: "1min", timezone: "UTC", outputsize: "5000",
+        start_date: dates[0], end_date: dates[dates.length - 1] });
+      const fxResponse = await fetch(`https://api.twelvedata.com/time_series?${params}`, {
+        headers: { Accept: "application/json", Authorization: `apikey ${Deno.env.get("TWELVE_DATA_API_KEY") || ""}` },
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (!fxResponse.ok) throw new Error("Historical quote conversion is unavailable");
+      const fxData = await fxResponse.json() as TwelveTimeSeries;
+      if (fxData.status === "error" || !matchesTwelveSymbol(fxData.meta, conversionSymbol) || !fxData.values?.length) {
+        throw new Error("Historical quote conversion is unavailable");
+      }
+      conversionValues = fxData.values;
+    }
+    const candles = normalizeCfdCandles(instrument, data.values, updatedAt, conversionValues);
     if (!candles.length) throw new Error("Twelve Data candles contain no valid prices");
     for (const batch of chunk(candles, 100)) {
       const { error } = await admin.from("cfd_market_candles").upsert(batch, { onConflict: "symbol,candle_time" });
@@ -146,41 +94,12 @@ const refreshCandles = async (admin: ReturnType<typeof createClient>, instrument
   }
 };
 
-const twelveQuoteToRow = (
-  instrument: RequestedInstrument,
-  providerSymbol: string,
-  quote: TwelveQuote | undefined,
-  now: string,
-): MarketRow | null => {
-  if (!quote || quote.status === "error" || String(quote.symbol || "").toUpperCase() !== providerSymbol) return null;
-  const price = Number(quote.close);
-  // /quote.timestamp is the start of the daily bar for several asset classes.
-  // last_quote_at is the actual time of the latest quote when available.
-  const quoteTime = Number(quote.last_quote_at || quote.timestamp) * 1000;
-  const age = Date.now() - quoteTime;
-  if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(quoteTime)
-    || age < -60_000 || age > 7 * 24 * 60 * 60_000
-    || (quote.is_market_open === true && age > 15 * 60_000)) return null;
-  return {
-    symbol: instrument.symbol,
-    provider_symbol: providerSymbol,
-    is_market_open: typeof quote.is_market_open === "boolean" ? quote.is_market_open : null,
-    price,
-    change_24h: Number(quote.percent_change) || 0,
-    high_price_24h: Number(quote.high) || 0,
-    low_price_24h: Number(quote.low) || 0,
-    volume_24h: Number(quote.volume) || 0,
-    timestamp: new Date(quoteTime).toISOString(),
-    updated_at: now,
-  };
-};
-
 const refreshPrices = async (
   admin: ReturnType<typeof createClient>,
   instruments: RequestedInstrument[],
-): Promise<{ updated: number; sources: string[] }> => {
-  const now = new Date().toISOString();
+): Promise<RefreshResult> => {
   const rows: MarketRow[] = [];
+  const currentSymbols = new Set<string>();
   const sources: string[] = [];
   const apiKey = Deno.env.get("TWELVE_DATA_API_KEY") || "";
   if (!apiKey) throw new Error("Twelve Data API key is not configured");
@@ -190,22 +109,14 @@ const refreshPrices = async (
       const providerSymbol = toTwelveSymbol(item);
       if (providerSymbol) providerToInstrument.set(providerSymbol, item);
     }
-    const batches = chunk(Array.from(providerToInstrument.keys()), TWELVE_BATCH_SIZE);
-    const batchResults: PromiseSettledResult<Record<string, TwelveQuote>>[] = [];
-    for (const group of chunk(batches, 3)) {
-      batchResults.push(...await Promise.allSettled(group.map(symbols => fetchTwelveBatch(symbols, apiKey))));
-    }
-    for (let index = 0; index < batchResults.length; index++) {
-      const result = batchResults[index];
-      if (result.status === "rejected") {
-        console.warn("Twelve Data quote batch failed", result.reason);
-        continue;
-      }
-      for (const providerSymbol of batches[index]) {
-        const instrument = providerToInstrument.get(providerSymbol)!;
-        const row = twelveQuoteToRow(instrument, providerSymbol, result.value[providerSymbol], now);
-        if (row) rows.push(row);
-      }
+    const conversionSymbols = instruments.map(getCfdConversionSymbol).filter((symbol): symbol is string => symbol !== null);
+    const quotes = await fetchTwelveQuotes([...providerToInstrument.keys(), ...conversionSymbols], apiKey);
+    for (const [providerSymbol, instrument] of providerToInstrument) {
+      const conversionSymbol = getCfdConversionSymbol(instrument);
+      const row = twelveQuoteToRow(instrument, providerSymbol, quotes[providerSymbol], new Date().toISOString(),
+        conversionSymbol ? quotes[conversionSymbol] : undefined);
+      if (row) rows.push(row);
+      if (row && isCurrentTwelveQuote(quotes[providerSymbol], providerSymbol)) currentSymbols.add(instrument.symbol);
     }
     if (rows.length > 0) sources.push("Twelve Data");
   }
@@ -240,7 +151,11 @@ const refreshPrices = async (
     const { error } = await admin.rpc("process_futures_engine");
     if (error) console.warn("Derivative processing after CFD quote update failed", error);
   }
-  return { updated: changedRows.length, sources };
+  const closed = rows.filter(row => row.is_market_open === false).map(row => row.symbol);
+  const closedSymbols = new Set(closed);
+  const unavailable = instruments.filter(item => !currentSymbols.has(item.symbol) && !closedSymbols.has(item.symbol)).map(item => item.symbol);
+  if (unavailable.length) console.warn("CFD markets without a current provider quote", unavailable);
+  return { updated: changedRows.length, sources, current: currentSymbols.size, unavailable, closed };
 };
 
 Deno.serve(async (request: Request) => {

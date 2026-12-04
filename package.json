@@ -10,6 +10,8 @@
     "test:bulk-leads": "node --experimental-strip-types --test tests/bulkLeadActions.test.ts",
     "test:chart": "node --experimental-strip-types --test tests/chartCandles.test.ts tests/chartViewport.test.ts",
     "test:market-refresh": "node --test tests/marketRefresh.test.mjs",
+    "test:cfd-quotes": "node --experimental-strip-types --test tests/cfdQuotes.test.ts",
+    "test:live-markets": "node --experimental-strip-types --test tests/cfdQuotes.test.ts tests/liveMarketData.test.mjs",
     "test:retired-markets": "node --experimental-strip-types --test tests/retiredCfdMarkets.test.mjs",
     "test:crm-trading": "node --experimental-strip-types --test tests/crmTrading.test.mjs",
     "test:accounting": "node --experimental-strip-types --test tests/derivativeAccounting.test.mjs tests/futuresEngine.test.mjs tests/legacyTrading.test.mjs tests/isolatedLiquidation.test.mjs",

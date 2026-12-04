@@ -1,62 +1,19 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.39.0";
-import { TOP_CRYPTO_PAIRS } from "../../../src/constants/tradingPairs.ts";
+import { fetchTwelveQuotes, isCurrentTwelveQuote as usable, sourceTime } from "../_shared/twelveDataQuotes.ts";
+import { mappings, buildCryptoQuoteRows } from "./provider.ts";
+import type { Mapping, Row } from "./provider.ts";
 
-type Quote = { symbol?: string; status?: string; close?: string; percent_change?: string;
-  high?: string; low?: string; volume?: string; last_quote_at?: number; timestamp?: number; is_market_open?: boolean };
 type Series = { status?: string; values?: Array<{ datetime: string; open: string; high: string; low: string; close: string; volume?: string }> };
-type Mapping = { symbol: string; provider: string; multiplier: number; directUsdt: boolean };
-type Row = { symbol: string; provider_symbol: string; price: number; price_usd: number;
-  change_24h: number; high_price_24h: number; low_price_24h: number; volume_24h: number;
-  timestamp: string; updated_at: string };
-
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "POST, OPTIONS",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type" };
 const json = (body: Record<string, unknown>, status = 200) => new Response(JSON.stringify(body), {
   status, headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" },
 });
-const mappings: Mapping[] = [...new Set([
-  ...TOP_CRYPTO_PAIRS.filter(item => item.active).map(item => item.symbol),
-  "USDCUSDT", "SHIBUSDT", "PEPEUSDT",
-])].flatMap(symbol => {
-  if (symbol === "KASUSDT") return [];
-  if (symbol === "1000PEPEUSDT") return [{ symbol, provider: "PEPE/USD", multiplier: 1000, directUsdt: false }];
-  if (symbol === "SHIB1000USDT") return [{ symbol, provider: "SHIB/USD", multiplier: 1000, directUsdt: false }];
-  if (symbol === "AUSDT") return [{ symbol, provider: "A/USDT", multiplier: 1, directUsdt: true }];
-  return [{ symbol, provider: `${symbol.slice(0, -4)}/USD`, multiplier: 1, directUsdt: false }];
-});
 const bySymbol = new Map(mappings.map(item => [item.symbol, item]));
 const chunks = <T,>(items: T[], size: number): T[][] => {
   const result: T[][] = [];
   for (let i = 0; i < items.length; i += size) result.push(items.slice(i, i + size));
-  return result;
-};
-const sourceTime = (quote: Quote | undefined): number => Number(quote?.last_quote_at || quote?.timestamp) * 1000;
-const usable = (quote: Quote | undefined, symbol: string): boolean => {
-  if (!quote || quote.status === "error" || String(quote.symbol || "").toUpperCase() !== symbol) return false;
-  const time = sourceTime(quote);
-  const age = Date.now() - time;
-  return Number(quote.close) > 0 && Number.isFinite(time) && age >= -60_000 && age < 15 * 60_000;
-};
-const fetchQuotes = async (symbols: string[], key: string): Promise<Record<string, Quote>> => {
-  const result: Record<string, Quote> = {};
-  for (const group of chunks(chunks(symbols, 20), 3)) {
-    const batches = await Promise.allSettled(group.map(async batch => {
-      const response = await fetch(`https://api.twelvedata.com/quote?symbol=${encodeURIComponent(batch.join(","))}`, {
-        headers: { Accept: "application/json", Authorization: `apikey ${key}` },
-        signal: AbortSignal.timeout(20_000),
-      });
-      if (!response.ok) throw new Error(`Twelve Data returned HTTP ${response.status}`);
-      const data = await response.json() as Quote | Record<string, Quote>;
-      if (batch.length === 1) return { [batch[0]]: data as Quote };
-      if (!data || "status" in data) throw new Error("Twelve Data quote batch failed");
-      return data as Record<string, Quote>;
-    }));
-    for (const batch of batches) {
-      if (batch.status === "fulfilled") Object.assign(result, batch.value);
-      else console.warn("Twelve Data crypto quote batch failed", batch.reason);
-    }
-  }
   return result;
 };
 const refreshCandles = async (admin: ReturnType<typeof createClient>, item: Mapping, usdtUsd: number, key: string) => {
@@ -97,25 +54,12 @@ const refresh = async (admin: ReturnType<typeof createClient>, selected: Mapping
   const key = Deno.env.get("TWELVE_DATA_API_KEY") || "";
   if (!key) throw new Error("Twelve Data API key is not configured");
   const providerSymbols = [...new Set(["USDT/USD", ...selected.map(item => item.provider)])];
-  const quotes = await fetchQuotes(providerSymbols, key);
+  const quotes = await fetchTwelveQuotes(providerSymbols, key);
   const stable = quotes["USDT/USD"];
   if (!usable(stable, "USDT/USD")) throw new Error("A current Twelve Data USDT/USD quote is unavailable");
   const usdtUsd = Number(stable.close);
   const now = new Date().toISOString();
-  const rows: Row[] = [];
-  for (const item of selected) {
-    const quote = quotes[item.provider];
-    if (!usable(quote, item.provider)) continue;
-    const usd = Number(quote.close) * item.multiplier * (item.directUsdt ? usdtUsd : 1);
-    const price = usd / usdtUsd;
-    const factor = item.multiplier / (item.directUsdt ? 1 : usdtUsd);
-    rows.push({ symbol: item.symbol, provider_symbol: item.provider, price, price_usd: usd,
-      change_24h: Number(quote.percent_change) || 0,
-      high_price_24h: Number(quote.high) * factor || 0,
-      low_price_24h: Number(quote.low) * factor || 0,
-      volume_24h: Number(quote.volume) || 0,
-      timestamp: new Date(Math.min(sourceTime(quote), sourceTime(stable))).toISOString(), updated_at: now });
-  }
+  const rows: Row[] = buildCryptoQuoteRows(selected, quotes);
   if (!rows.length) throw new Error("Twelve Data returned no usable crypto quotes");
   if (selected.length === 1 && rows[0].symbol !== selected[0].symbol) throw new Error(`No current quote for ${selected[0].symbol}`);
   const received = rows.length;
@@ -151,7 +95,9 @@ const refresh = async (admin: ReturnType<typeof createClient>, selected: Mapping
     try { await refreshCandles(admin, selected[0], usdtUsd, key); }
     catch (error) { console.warn("Twelve Data crypto candle refresh failed", error); }
   }
-  return { updated: accepted.length, requested: selected.length, missing: selected.length - received, provider: "Twelve Data" };
+  const receivedSymbols = new Set(rows.map(row => row.symbol));
+  return { updated: accepted.length, requested: selected.length, missing: selected.length - received,
+    unavailable: selected.filter(item => !receivedSymbols.has(item.symbol)).map(item => item.symbol), provider: "Twelve Data" };
 };
 
 Deno.serve(async request => {
@@ -175,7 +121,7 @@ Deno.serve(async request => {
       if (!scheduled) return json({ error: "Service authorization required" }, 403);
       const key = Deno.env.get("TWELVE_DATA_API_KEY") || "";
       if (!key) throw new Error("Twelve Data API key is not configured");
-      const stable = (await fetchQuotes(["USDT/USD"], key))["USDT/USD"];
+      const stable = (await fetchTwelveQuotes(["USDT/USD"], key))["USDT/USD"];
       if (!usable(stable, "USDT/USD")) throw new Error("A current Twelve Data USDT/USD quote is unavailable");
       let warmed = 0, failed = 0;
       for (const group of chunks(mappings, 5)) {
@@ -189,7 +135,8 @@ Deno.serve(async request => {
       return json({ success: true, warmed, failed, provider: "Twelve Data" });
     }
     const selected = body.action === "sync_selected" ? String(body.symbol || "").toUpperCase() : "";
-    if (!scheduled && body.action !== "sync_selected") return json({ error: "Invalid action" }, 400);
+    if (!["sync_all", "sync_selected"].includes(body.action || "")) return json({ error: "Invalid action" }, 400);
+    if (body.action === "sync_selected" && !selected) return json({ error: "Instrument is required" }, 400);
     const items = selected ? [bySymbol.get(selected)].filter((item): item is Mapping => Boolean(item)) : mappings;
     if (!items.length) return json({ error: "Unsupported Twelve Data crypto symbol" }, 400);
     const interval = 60, cacheKey = selected ? `selected:${selected}` : "catalog";

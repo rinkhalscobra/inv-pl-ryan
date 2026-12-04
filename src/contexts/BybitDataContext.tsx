@@ -23,6 +23,7 @@ interface CryptoDataContextType {
   getPriceDirection: (symbol: string) => PriceDirection;
   getCryptoDataBySymbol: (symbol: string) => CryptoTickerData | null;
   refreshQuote: (symbol: string, force?: boolean) => Promise<void>;
+  refreshCatalog: () => Promise<void>;
 }
 type StoredQuote = { symbol: string; price: number; price_usd: number; change_24h: number;
   high_price_24h: number; low_price_24h: number; volume_24h: number; timestamp: string };
@@ -77,30 +78,32 @@ export const BybitDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, [mergeQuotes]);
 
-  const refreshQuote = useCallback(async (symbol: string, force = false) => {
-    const normalized = symbol.toUpperCase();
-    if (!/^[A-Z0-9]{2,24}$/.test(normalized) || document.hidden || !navigator.onLine) return;
-    const last = lastRefreshRef.current.get(normalized) || 0;
-    if (inflightRef.current.has(normalized) || Date.now() - last < (force ? 30_000 : 60_000)) return;
-    inflightRef.current.add(normalized);
-    lastRefreshRef.current.set(normalized, Date.now());
+  const refreshQuote = useCallback(async (symbol?: string, force = false) => {
+    const normalized = symbol?.toUpperCase();
+    if ((normalized !== undefined && !/^[A-Z0-9]{2,24}$/.test(normalized)) || document.hidden || !navigator.onLine) return;
+    const cacheKey = normalized || 'catalog';
+    const last = lastRefreshRef.current.get(cacheKey) || 0;
+    if (inflightRef.current.has(cacheKey) || Date.now() - last < (force && normalized ? 30_000 : 60_000)) return;
+    inflightRef.current.add(cacheKey);
     try {
       const { data: session } = await supabase.auth.getSession();
       if (!session.session) return;
+      lastRefreshRef.current.set(cacheKey, Date.now());
       const { data, error } = await supabase.functions.invoke('twelve-crypto-market-data', {
-        body: { action: 'sync_selected', symbol: normalized, force },
+        body: normalized ? { action: 'sync_selected', symbol: normalized, force } : { action: 'sync_all' },
         headers: { Authorization: `Bearer ${session.session.access_token}` }
       });
       if (error || data?.success !== true) throw error || new Error(data?.error || 'Twelve Data refresh failed');
       await loadQuotes(normalized);
-      window.dispatchEvent(new CustomEvent('twelve-crypto-history-updated', { detail: { symbol: normalized } }));
+      if (normalized) window.dispatchEvent(new CustomEvent('twelve-crypto-history-updated', { detail: { symbol: normalized } }));
     } catch (error) {
-      console.error('Selected Twelve Data crypto quote refresh failed', error);
-      lastRefreshRef.current.set(normalized, Date.now() - 30_000);
+      console.error('Twelve Data crypto quote refresh failed', error);
+      lastRefreshRef.current.set(cacheKey, Date.now() - 30_000);
     } finally {
-      inflightRef.current.delete(normalized);
+      inflightRef.current.delete(cacheKey);
     }
   }, [loadQuotes]);
+  const refreshCatalog = useCallback(() => refreshQuote(), [refreshQuote]);
 
   useEffect(() => { void loadQuotes(); }, [loadQuotes]);
   useEffect(() => {
@@ -129,7 +132,7 @@ export const BybitDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const getCryptoDataBySymbol = useCallback((symbol: string) => quotes.get(symbol) || null, [quotes]);
   const getPriceDirection = useCallback((symbol: string) => directions.get(symbol) || 'neutral', [directions]);
   return <CryptoDataContext.Provider value={{ prices, quotesReady, isConnected: connectionState === 'connected',
-    connectionState, getPriceBySymbol, getCryptoDataBySymbol, getPriceDirection, refreshQuote }}>
+    connectionState, getPriceBySymbol, getCryptoDataBySymbol, getPriceDirection, refreshQuote, refreshCatalog }}>
     {children}
   </CryptoDataContext.Provider>;
 };

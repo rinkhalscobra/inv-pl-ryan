@@ -25,6 +25,7 @@ export default function CfdMarketHeader({ selectedPair, currentPrice, onSelectPa
   const quoteIsFresh = Number.isFinite(quoteTimestamp) && quoteTimestamp <= Date.now() + 60_000
     && Date.now() - quoteTimestamp < CFD_QUOTE_MAX_AGE_MS;
   const quoteUnavailable = quotesReady && !quoteIsFresh;
+  const quoteIsClosed = quoteUnavailable && quote?.is_market_open === false;
 
   useEffect(() => {
     if (!Number.isFinite(quoteTimestamp)) return;
@@ -107,7 +108,7 @@ export default function CfdMarketHeader({ selectedPair, currentPrice, onSelectPa
         <div className="font-mono text-lg font-semibold tabular-nums text-emerald-400">{price > 0 ? formatPrice(price) : '--'}</div>
         <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500">
           <span className={`h-1.5 w-1.5 rounded-full ${quoteIsFresh ? 'bg-emerald-400' : quoteUnavailable ? 'bg-slate-500' : 'bg-slate-500'}`} />
-          {quoteIsFresh ? 'Market price' : quoteUnavailable ? 'Price unavailable' : 'Loading market'} {isForex ? '· rate' : `· ${code}`}
+          {quoteIsFresh ? 'Market price' : quoteIsClosed ? 'Market closed' : quoteUnavailable ? 'Price unavailable' : 'Loading market'} {isForex ? '· rate' : `· ${code}`}
         </div>
       </div>
       <div className="grid w-full min-w-0 grid-cols-2 items-center gap-x-8 gap-y-2 sm:flex sm:w-auto sm:flex-1 sm:flex-wrap">

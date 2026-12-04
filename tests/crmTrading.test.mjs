@@ -82,6 +82,7 @@ before(async () => {
   const closeStart = engine.indexOf('CREATE FUNCTION public.close_futures_position(');
   await db.exec(engine.slice(closeStart, engine.indexOf('$$;', closeStart) + 3));
   await db.exec(await migration('20261116230000_add_crm_client_position_opening'));
+  await db.exec(await migration('20261204110000_enable_verified_twelve_markets'));
   await db.exec(sqlFunction(await migration('20261028160000_edit_crm_module_statuses'), 'public.admin_update_module_record'));
   await db.exec(await migration('20261117160000_unify_derivative_position_valuation'));
   await db.exec(await migration('20261124140000_use_full_isolated_margin_before_liquidation'));

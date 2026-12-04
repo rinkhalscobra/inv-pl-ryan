@@ -44,6 +44,7 @@ import { getUserCfdTier } from './constants/tradingTiers';
 import { useUserAssets } from './hooks/useUserAssets';
 import { useFuturesTrading } from './hooks/useFuturesTrading';
 import { useWalletBreakdown } from './hooks/useWalletBreakdown';
+import { useMarketCatalogRefresh } from './hooks/useMarketCatalogRefresh';
 import { useUserLeverage } from './hooks/useUserLeverage';
 import SwapCryptoPage from './components/SwapCryptoPage';
 import SpinTheWheel from './components/SpinTheWheel';
@@ -74,7 +75,8 @@ export interface Transaction {
 function AppContent() {
   const { user, loading: authLoading, signOut } = useAuth();
   const { marketData, refreshQuotes } = useMarketData();
-  const { getPriceBySymbol: getBybitPrice, refreshQuote: refreshCryptoQuote } = useBybitData();
+  const { getPriceBySymbol: getBybitPrice, refreshQuote: refreshCryptoQuote, refreshCatalog: refreshCryptoCatalog } = useBybitData();
+  useMarketCatalogRefresh(Boolean(user), refreshQuotes, refreshCryptoCatalog);
   const {
     balances,
     updateBalances,

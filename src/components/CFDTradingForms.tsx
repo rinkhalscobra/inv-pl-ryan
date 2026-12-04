@@ -146,6 +146,7 @@ const CFDTradingForms: React.FC<CFDTradingFormsProps> = ({
     && Number.isFinite(quoteTimestamp)
     && quoteTimestamp <= Date.now() + 60 * 1000
     && Date.now() - quoteTimestamp < CFD_QUOTE_MAX_AGE_MS;
+  const quoteIsClosed = selectedQuote?.is_market_open === false && !hasVerifiedPrice;
   const quoteIssue = !selectedQuote
     ? 'No stored quote has arrived for this market.'
     : !Number.isFinite(quoteTimestamp)
@@ -646,7 +647,7 @@ const CFDTradingForms: React.FC<CFDTradingFormsProps> = ({
           <div className="flex h-12 shrink-0 items-center justify-between border-b border-white/[0.07] px-4">
             <h2 className="text-sm font-semibold text-white">Place order</h2>
             <div className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-[0.14em] text-slate-500">
-              <span className={`h-2 w-2 rounded-full ${hasVerifiedPrice ? 'bg-emerald-400' : 'bg-slate-500'}`} /> {hasVerifiedPrice ? 'Market current' : quotesReady ? 'Unavailable' : 'Loading'}
+              <span className={`h-2 w-2 rounded-full ${hasVerifiedPrice ? 'bg-emerald-400' : 'bg-slate-500'}`} /> {hasVerifiedPrice ? 'Market current' : quoteIsClosed ? 'Closed' : quotesReady ? 'Unavailable' : 'Loading'}
             </div>
           </div>
 
@@ -664,6 +665,7 @@ const CFDTradingForms: React.FC<CFDTradingFormsProps> = ({
                 <span className="text-xs">
                   {selectedInstrument?.tradable === false
                     ? 'This market is listed, but trading is unavailable until a verified quote source is connected.'
+                    : quoteIsClosed ? 'Market closed. Showing the last published price.'
                     : 'This market is temporarily unavailable for trading.'}
                   {selectedInstrument?.tradable !== false && (
                     <span className="mt-1 block text-xs text-slate-400">
@@ -891,6 +893,7 @@ const CFDTradingForms: React.FC<CFDTradingFormsProps> = ({
           <span>
             {selectedInstrument?.tradable === false
               ? 'This market is listed, but trading is unavailable until a verified quote source is connected.'
+              : quoteIsClosed ? 'Market closed. Showing the last published price.'
               : 'This market is temporarily unavailable for trading.'}
             {selectedInstrument?.tradable !== false && (
               <span className="mt-1 block text-xs text-amber-200/80">

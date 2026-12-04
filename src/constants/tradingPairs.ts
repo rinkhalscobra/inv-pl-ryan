@@ -27,6 +27,8 @@ export interface CfdInstrumentConfig {
   active: boolean;
   category?: MarketCategory;
   providerSymbol?: string;
+  quoteProviderSymbol?: string;
+  quoteCurrency?: 'USD' | 'KRW';
   tradingViewSymbol?: string;
   tradable?: boolean;
   retired?: boolean;
@@ -258,13 +260,13 @@ const CFD_INSTRUMENTS_BASE: CfdInstrumentConfig[] = [
   { symbol: 'UKX', name: 'FTSE 100', type: 'index', active: false, category: 'indices' },
   { symbol: 'DAX', name: 'DAX', type: 'index', active: false, category: 'indices' },
   { symbol: 'FTSEMIB', name: 'FTSE MIB', type: 'index', active: false, category: 'indices' },
-  { symbol: 'NI225', name: 'Nikkei 225 (EWJ proxy)', type: 'index', active: true, category: 'indices', providerSymbol: 'EWJUSDT' },
+  { symbol: 'NI225', name: 'Nikkei 225 (EWJ proxy)', type: 'index', active: true, category: 'indices', providerSymbol: 'EWJUSDT', quoteProviderSymbol: 'EWJ:NYSE' },
   { symbol: 'HSI', name: 'Hang Seng', type: 'index', active: false, category: 'indices' },
   { symbol: 'STOXX50', name: 'Euro Stoxx 50 (STXX proxy)', type: 'index', active: true, category: 'indices', providerSymbol: 'STXXUSDT' },
   { symbol: 'IBEX35', name: 'IBEX 35', type: 'index', active: false, category: 'indices' },
   { symbol: 'SMI', name: 'Swiss Market Index', type: 'index', active: false, category: 'indices' },
   { symbol: 'AEX', name: 'AEX', type: 'index', active: false, category: 'indices' },
-  { symbol: 'KOSPI', name: 'KOSPI (EWY proxy)', type: 'index', active: true, category: 'indices', providerSymbol: 'EWYUSDT' },
+  { symbol: 'KOSPI', name: 'KOSPI (EWY proxy)', type: 'index', active: true, category: 'indices', providerSymbol: 'EWYUSDT', quoteProviderSymbol: 'EWY:NYSE' },
   { symbol: 'NIFTY50', name: 'Nifty 50', type: 'index', active: false, category: 'indices' },
   { symbol: 'SENSEX', name: 'Sensex', type: 'index', active: false, category: 'indices' },
   { symbol: 'TSX60', name: 'S&P/TSX 60', type: 'index', active: false, category: 'indices' },
@@ -392,7 +394,7 @@ const CFD_INSTRUMENTS_BASE: CfdInstrumentConfig[] = [
   { symbol: 'RACE', name: 'Ferrari', type: 'stock', active: false, category: 'automotive' },
   { symbol: 'TM', name: 'Toyota', type: 'stock', active: false, category: 'automotive' },
   { symbol: 'SONY', name: 'Sony', type: 'stock', active: true, category: 'automotive' },
-  { symbol: 'SAMSUNG', name: 'Samsung Electronics', type: 'stock', active: true, category: 'automotive' },
+  { symbol: 'SAMSUNG', name: 'Samsung Electronics', type: 'stock', active: true, category: 'automotive', quoteProviderSymbol: '005930:KRX', quoteCurrency: 'KRW' },
   { symbol: 'XIAOMI', name: 'Xiaomi', type: 'stock', active: false, category: 'automotive' },
 
   // Energy and materials
@@ -606,7 +608,7 @@ const inferProviderSymbol = (instrument: CfdInstrumentConfig): string => {
 // These symbols have no unambiguous Twelve Data quote on the current plan.
 export const UNSUPPORTED_TWELVE_DATA_CFD_SYMBOLS = new Set([
   'NATGAS/USD', 'CORN/USD', 'WHEAT/USD', 'SUGAR/USD',
-  'CAC', 'ASX', 'NI225', 'STOXX50', 'KOSPI', 'SAMSUNG'
+  'CAC', 'ASX', 'STOXX50'
 ]);
 
 export const CFD_INSTRUMENTS: CfdInstrumentConfig[] = CFD_INSTRUMENTS_BASE.map(instrument => ({

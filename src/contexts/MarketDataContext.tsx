@@ -22,6 +22,7 @@ export interface MarketDataItem {
   bid_price?: number;
   ask_price?: number;
   updated_at?: string;
+  is_market_open?: boolean | null;
 }
 
 type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
@@ -77,12 +78,12 @@ export const MarketDataProvider: React.FC<MarketDataProviderProps> = ({ children
   const loadDatabaseFallback = useCallback(async (symbol?: string) => {
     try {
       const cfdSymbols = symbol ? [symbol] : [...STORED_PRICE_SYMBOLS];
-      const rows: Array<Record<string, string | number | null>> = [];
+      const rows: Array<Record<string, string | number | boolean | null>> = [];
 
       for (let index = 0; index < cfdSymbols.length; index += 100) {
         const { data, error: dbError } = await supabase
           .from('cfd_market_quotes')
-          .select('symbol, price, change_24h, high_price_24h, low_price_24h, volume_24h, timestamp, updated_at')
+          .select('symbol, price, change_24h, high_price_24h, low_price_24h, volume_24h, timestamp, updated_at, is_market_open')
           .in('symbol', cfdSymbols.slice(index, index + 100));
 
         if (dbError) throw dbError;
@@ -107,7 +108,8 @@ export const MarketDataProvider: React.FC<MarketDataProviderProps> = ({ children
             bid_price: row.bid_price ? parseFloat(String(row.bid_price)) : undefined,
             ask_price: row.ask_price ? parseFloat(String(row.ask_price)) : undefined,
             timestamp: String(row.timestamp || ''),
-            updated_at: String(row.updated_at || '')
+            updated_at: String(row.updated_at || ''),
+            is_market_open: typeof row.is_market_open === 'boolean' ? row.is_market_open : null
           };
           const existing = itemMap.get(appSymbol);
 
@@ -227,7 +229,7 @@ export const MarketDataProvider: React.FC<MarketDataProviderProps> = ({ children
         'postgres_changes',
         { event: '*', schema: 'public', table: 'cfd_market_quotes' },
         payload => {
-          const row = payload.new as Record<string, string | number | null>;
+          const row = payload.new as Record<string, string | number | boolean | null>;
           if (!row?.symbol) return;
 
           const rawSymbol = String(row.symbol);
@@ -243,7 +245,8 @@ export const MarketDataProvider: React.FC<MarketDataProviderProps> = ({ children
             bid_price: row.bid_price == null ? undefined : Number(row.bid_price),
             ask_price: row.ask_price == null ? undefined : Number(row.ask_price),
             timestamp: String(row.timestamp || ''),
-            updated_at: String(row.updated_at || '')
+            updated_at: String(row.updated_at || ''),
+            is_market_open: typeof row.is_market_open === 'boolean' ? row.is_market_open : null
           };
           if (item.price <= 0) return;
 
